@@ -112,7 +112,7 @@ export async function importBackup(file) {
   const map = new Map(files.map((f) => [f.name, f.data]));
 
   const dataBytes = map.get('data.json');
-  if (!dataBytes) throw new Error('Tệp ZIP không có data.json — không phải bản sao lưu Chấm Phiếu.');
+  if (!dataBytes) throw new Error('Tệp ZIP không có data.json — không phải bản sao lưu KIM Grade.');
 
   const manifestBytes = map.get('manifest.json');
   if (manifestBytes) {

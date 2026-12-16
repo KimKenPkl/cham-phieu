@@ -59,7 +59,7 @@ export function openTemplateGallery(ctx) {
     grid,
     el('p', {
       class: 'muted small',
-      text: 'Đây là các mẫu phiếu của Chấm Phiếu. Nhập được tệp đáp án Excel không có nghĩa là quét được mẫu giấy của phần mềm khác.',
+      text: 'Đây là các mẫu phiếu của KIM Grade. Nhập được tệp đáp án Excel không có nghĩa là quét được mẫu giấy của phần mềm khác.',
     })
   );
 

@@ -60,7 +60,7 @@ export function sheetSVG(kind, opts = {}) {
 
   if (opts.showFooter !== false) {
     out.push(
-      `<text x="${W / 2}" y="${H - 7}" text-anchor="middle" font-family="${FONT}" font-size="2.2" fill="#777">Chấm Phiếu · không cần đăng nhập · dữ liệu lưu trên máy</text>`
+      `<text x="${W / 2}" y="${H - 7}" text-anchor="middle" font-family="${FONT}" font-size="2.2" fill="#777">KIM Grade · không cần đăng nhập · dữ liệu lưu trên máy</text>`
     );
   }
 

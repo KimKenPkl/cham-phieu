@@ -1,34 +1,116 @@
-import { el, icon } from './common.js';
+import { el, icon, openModal, closeModal } from './common.js';
 import { state, examById, resultsFor } from '../state.js';
 import { openTemplateGallery } from './templates.js';
 
+/* Trang chủ dạng menu: nền tối, sáu hàng trắng bo tròn, icon tròn đen,
+   chữ xanh, mũi tên cam. Chỉ dùng cho màn Tổng quan — CSS tách riêng
+   trong app.css (khối "Trang chủ dạng menu"). */
+
+const chevron = (size = 22) =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>`;
+
+function goPhotos() {
+  /* Quét ảnh có sẵn trong máy: cùng màn Chấm bài, kèm gợi ý chế độ.
+     app.js cắt phần sau "?" nên vẫn về route 'scan'. */
+  location.hash = '#/scan?mode=photos';
+}
+
+function openInfo(ctx) {
+  const exam = examById(state.activeExamId);
+  const saved = exam ? resultsFor(exam.id).length : 0;
+
+  const row = (iconName, label, hint, action) =>
+    el(
+      'button',
+      { type: 'button', class: 'dash-sheet-row', onclick: action },
+      el('span', { class: 'dash-sheet-ico', html: icon(iconName, 20) }),
+      el(
+        'span',
+        { class: 'dash-sheet-text' },
+        el('strong', { text: label }),
+        hint ? el('small', { text: hint }) : null
+      ),
+      el('span', { class: 'dash-sheet-chev', html: chevron(20) })
+    );
+
+  const body = el(
+    'div',
+    { class: 'dash-sheet' },
+    row('exam', 'Tạo kỳ thi', 'Nhập đáp án từ Excel hoặc bằng tay', () => {
+      closeModal();
+      ctx.openExamEditor?.();
+    }),
+    row('print', 'Mẫu phiếu in', 'Xem trước và in phiếu A4 chuẩn bộ đọc', () => {
+      closeModal();
+      openTemplateGallery(ctx);
+    }),
+    row('students', 'Danh sách học sinh', 'Quản lý SBD, lớp và tên học sinh', () => {
+      closeModal();
+      location.hash = '#/students';
+    }),
+    row('backup', 'Sao lưu & khôi phục', 'Xuất toàn bộ dữ liệu ra tệp ZIP', () => {
+      closeModal();
+      location.hash = '#/backup';
+    }),
+    el('p', {
+      class: 'dash-about',
+      text: exam
+        ? `Kỳ thi đang chấm: ${exam.name} · ${saved} bài đã lưu. Dữ liệu chỉ nằm trên thiết bị này.`
+        : 'Chưa chọn kỳ thi. Mọi dữ liệu chỉ nằm trên thiết bị này — không máy chủ, không theo dõi.',
+    })
+  );
+
+  openModal({ title: 'Thông tin & công cụ', subtitle: 'Mẫu phiếu, học sinh, sao lưu', body });
+}
+
 export function renderDashboard(root, ctx) {
   const exam = examById(state.activeExamId) || state.exams[0];
-  const create = () => ctx.openExamEditor();
-  const step = (number, title, description, label, action, primary = false) => el(
-    'section', { class: 'card flow-step' },
-    el('span', { class: 'pill pill-teal', text: `Bước ${number}` }),
-    el('h2', { text: title }),
-    el('p', { class: 'muted', text: description }),
-    el('button', { type: 'button', class: `btn${primary ? ' btn-primary' : ''}`, text: label, onclick: action })
-  );
+  const saved = exam ? resultsFor(exam.id).length : 0;
+
+  const row = (iconName, label, hint, action) =>
+    el(
+      'button',
+      { type: 'button', class: 'dash-row', onclick: action },
+      el('span', { class: 'dash-ico', html: icon(iconName, 24) }),
+      el(
+        'span',
+        { class: 'dash-label' },
+        label,
+        hint ? el('small', { class: 'dash-sub', text: hint }) : null
+      ),
+      el('span', { class: 'dash-chev', html: chevron(22) })
+    );
+
   root.append(
-    el('section', { class: 'home-hero' },
-      el('h1', { class: 'home-title', text: 'Chấm phiếu, lấy điểm' }),
-      el('p', { class: 'home-sub', text: exam ? `${exam.name} · ${resultsFor(exam.id).length} bài đã lưu` : 'Bắt đầu bằng một kỳ thi. Không cần đăng nhập.' })
-    ),
-    el('div', { class: 'flow-grid' },
-      step(1, 'Nhập đáp án', 'Chọn file Excel SmartTest / YoungMix hoặc nhập đáp án trực tiếp.', 'Tạo kỳ thi', create, !exam),
-      step(2, 'Chấm bài', 'Chụp phiếu do web in, tải ảnh lên hoặc nhập bài bằng tay. Kiểm tra rồi lưu điểm.', 'Đi chấm', () => exam ? ctx.go('scan') : create(), !!exam),
-      step(3, 'Lấy điểm và tổng hợp', 'Xem điểm từng học sinh, xuất CSV mở bằng Excel hoặc xem thống kê theo lớp.', 'Mở bảng điểm', () => ctx.go('results'))
-    ),
-    el('details', { class: 'card flow-tools' },
-      el('summary', { text: 'Công cụ khác' }),
-      el('div', { class: 'btn-row' },
-        el('button', { type: 'button', class: 'btn', html: icon('print', 17) + '<span>Mẫu phiếu in</span>', onclick: () => openTemplateGallery(ctx) }),
-        el('a', { class: 'btn', href: '#/students', text: 'Danh sách học sinh' }),
-        el('a', { class: 'btn', href: '#/backup', text: 'Sao lưu dữ liệu' })
-      )
+    el(
+      'section',
+      { class: 'dash-home' },
+      el(
+        'header',
+        { class: 'dash-head' },
+        el('h1', { text: 'KIM Grade' }),
+        el('p', {
+          text: exam
+            ? `${exam.name} · ${saved} bài đã lưu`
+            : 'Không đăng nhập · dữ liệu chỉ nằm trên máy này',
+        }),
+        window.CPNative ? null : el('a', {
+          class: 'btn btn-primary',
+          href: 'https://github.com/KimKenPkl/cham-phieu/releases/download/v1.1.0/kim-grade-1.1.apk',
+          text: 'Tải app Android (.apk)',
+        })
+      ),
+      el(
+        'div',
+        { class: 'dash-list' },
+        row('exam', 'Đáp án', 'Tạo kỳ thi, nhập đáp án từ Excel hoặc bằng tay', () => ctx.go('exams')),
+        row('check', 'Chấm bài', 'Chụp phiếu bằng camera rồi kiểm tra và lưu điểm', () => ctx.go('scan')),
+        row('camera', 'Quét ảnh', 'Đọc ảnh phiếu có sẵn trong máy', goPhotos),
+        row('results', 'Xem lại', `${saved} bài đã lưu — sửa, xuất CSV`, () => ctx.go('results')),
+        row('stats', 'Thống kê', 'Phổ điểm, trung bình, phân tích từng câu', () => ctx.go('stats')),
+        row('info', 'Thông tin', 'Phiếu in, học sinh, sao lưu dữ liệu', () => openInfo(ctx))
+      ),
+      el('p', { class: 'dash-foot', text: 'copyright@kimkenpkl' })
     )
   );
 }

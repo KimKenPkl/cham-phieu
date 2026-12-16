@@ -5,7 +5,7 @@
  * (không bao giờ kẹt bản cũ), mất mạng mới dùng bản đã lưu.
  */
 
-const VERSION = 'cham-phieu-v2';
+const VERSION = 'cham-phieu-v3';
 const SHELL = [
   './',
   './index.html',
@@ -33,6 +33,7 @@ const SHELL = [
   './js/ui/dashboard.js',
   './js/ui/exams.js',
   './js/ui/scan.js',
+  './js/ui/live-camera.js',
   './js/ui/results.js',
   './js/ui/stats.js',
   './js/ui/students.js',

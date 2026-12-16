@@ -528,7 +528,7 @@ export function decodeSheet(imageData, sheet, opts = {}) {
   }
 
   // Ảnh khó (mất góc, tương phản lạ): quay lại cách cũ — gán nhãn toàn bộ ảnh.
-  if (!found) {
+  if (!found && !opts.fastOnly) {
     for (const t of [threshold, threshold + 12, threshold - 12, threshold + 24, threshold - 24]) {
       fillBinary(clamp(t, 5, 250));
       found = pickMarkers(components(bin, w, h), w, h, sheet.markers);

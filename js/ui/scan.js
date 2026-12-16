@@ -4,6 +4,7 @@ import { buildSheet, sheetBadge } from '../layout.js';
 import { decodeSheet } from '../omr.js';
 import { gradeResult, totalMax } from '../grader.js';
 import { createAnswerForm } from './answer-form.js';
+import { openLiveCamera } from './live-camera.js';
 
 let queue = [];
 let busy = false;
@@ -452,7 +453,7 @@ async function processQueue() {
   busy = false;
   renderQueue();
 
-  const modalOpen = !!document.querySelector('.modal-overlay');
+  const modalOpen = !!document.querySelector('.modal-overlay.show');
   const next = queue.find((i) => i.status === 'ready' && !i.saved);
   if (next && !modalOpen && state.activeExamId === snapshot) openReview(next);
 }
@@ -483,6 +484,7 @@ export function renderScan(root, ctx) {
   const exam = examById(state.activeExamId);
 
   const head = el('div', { class: 'page-head' });
+  const photosMode = new URLSearchParams(location.hash.split('?')[1]).get('mode') === 'photos';
   const select = el(
     'select',
     { class: 'select' },
@@ -495,14 +497,18 @@ export function renderScan(root, ctx) {
   actions.append(
     el('button', {
       type: 'button',
-      class: 'btn btn-primary btn-camera',
+      class: `btn btn-camera${photosMode ? '' : ' btn-primary'}`,
       disabled: !exam,
       html: icon('camera', 18) + '<span>Chụp phiếu</span>',
-      onclick: () => cameraInput.click(),
+      onclick: () => openLiveCamera({
+        sheet: buildSheet(exam.sheetKind),
+        onCapture: (file) => addFiles([file]),
+        onFallback: () => cameraInput.click(),
+      }),
     }),
     el('button', {
       type: 'button',
-      class: 'btn btn-upload',
+      class: `btn btn-upload${photosMode ? ' btn-primary' : ''}`,
       disabled: !exam,
       html: icon('scan', 18) + '<span>Tải ảnh lên</span>',
       onclick: () => fileInput.click(),
@@ -522,7 +528,12 @@ export function renderScan(root, ctx) {
     })
   );
 
-  head.append(el('div', {}, el('h1', { text: 'Chấm bài' }), el('p', { class: 'page-sub', text: 'Dùng mẫu in từ Chấm Phiếu. Chụp đủ bốn góc, kiểm tra thông tin rồi lưu điểm.' })), actions);
+  head.append(el('div', {}, el('h1', { text: photosMode ? 'Quét ảnh' : 'Chấm bài' }), el('p', {
+    class: 'page-sub',
+    text: photosMode
+      ? 'Tải ảnh phiếu đã chụp lên để đọc và chấm.'
+      : 'Dùng mẫu in từ KIM Grade. Chụp đủ bốn góc, kiểm tra thông tin rồi lưu điểm.',
+  })), actions);
 
   const fileInput = el('input', { type: 'file', accept: 'image/*', multiple: true, style: { display: 'none' } });
   const cameraInput = el('input', { type: 'file', accept: 'image/*', capture: 'environment', style: { display: 'none' } });

@@ -191,7 +191,7 @@ export function renderBackup(root, ctx) {
   const aboutCard = el('section', { class: 'card about' });
   aboutCard.append(
     el('div', { class: 'card-head' }, el('h2', { text: 'Về ứng dụng' })),
-    el('p', {}, el('strong', { text: `Chấm Phiếu v${VERSION}` }), ' · mã nguồn mở MIT · không đăng nhập, không máy chủ.'),
+    el('p', {}, el('strong', { text: `KIM Grade v${VERSION}` }), ' · mã nguồn mở MIT · không đăng nhập, không máy chủ.'),
     el('p', { class: 'muted small', text: `Dữ liệu không rời khỏi trình duyệt. Mọi thao tác chấm điểm chạy bằng JavaScript thuần, không gọi API ngoài. Mã nguồn: ${REPO}` }),
     el('p', { class: 'muted small', text: 'Phiếu in và bộ đọc dùng chung một mô tả layout milimét, nên không có chuyện “bản in khác bản đọc”.' })
   );

@@ -1,8 +1,12 @@
-# Chấm Phiếu
+# KIM Grade
 
-**[Mở Chấm Phiếu](https://kimkenpkl.github.io/cham-phieu/)** → **Tạo kỳ thi** → chọn loại phiếu và nhập Excel SmartTest / YoungMix (`.xlsx`) hoặc nhập đáp án bằng tay → **Tạo và đi chấm** → **Bảng điểm** để tải CSV hoặc xem tổng hợp.
+`copyright@kimkenpkl`
 
-File Excel chỉ cung cấp đáp án, không mang theo thang điểm. Hãy kiểm tra cấu trúc đề và thang điểm của loại phiếu trước khi chấm. Để chấm qua ảnh, dùng phiếu in từ Chấm Phiếu.
+**[Tải KIM Grade cho Android (.apk)](https://github.com/KimKenPkl/cham-phieu/releases/download/v1.1.0/kim-grade-1.1.apk)** — Android 8.0 trở lên. Có thể dùng web nếu không muốn cài.
+
+**[Mở web](https://kimkenpkl.github.io/cham-phieu/)** → **Tạo kỳ thi** → chọn loại phiếu và nhập Excel SmartTest / YoungMix (`.xlsx`) hoặc nhập đáp án bằng tay → **Tạo và đi chấm** → **Bảng điểm** để tải CSV hoặc xem tổng hợp.
+
+File Excel chỉ cung cấp đáp án, không mang theo thang điểm. Hãy kiểm tra cấu trúc đề và thang điểm của loại phiếu trước khi chấm. Để chấm qua ảnh, dùng phiếu in từ KIM Grade.
 
 Chấm phiếu trắc nghiệm **ngay trong trình duyệt** — mở web là dùng, không đăng nhập, không máy chủ, không giới hạn lượt chấm.
 

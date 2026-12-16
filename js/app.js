@@ -57,7 +57,7 @@ function installHelpModal() {
     : [
         'Mở menu ba chấm của Chrome ở góc trên bên phải.',
         'Chọn “Cài đặt ứng dụng” hoặc “Thêm vào MH chính”.',
-        'Bấm “Cài đặt”. Icon Chấm Phiếu sẽ nằm cùng các app khác.',
+        'Bấm “Cài đặt”. Biểu tượng KIM Grade sẽ nằm cùng các app khác.',
       ];
   const body = el(
     'div',
@@ -66,7 +66,7 @@ function installHelpModal() {
     el('ol', {}, ...steps.map((s) => el('li', { text: s })))
   );
   openModal({
-    title: 'Cài Chấm Phiếu lên điện thoại',
+    title: 'Cài KIM Grade lên điện thoại',
     subtitle: isIOS ? 'iPhone / iPad' : 'Android / máy tính',
     body,
     footer: el('button', { type: 'button', class: 'btn btn-primary', text: 'Đã hiểu', onclick: () => closeModal() }),
@@ -137,7 +137,7 @@ function render(routeId, { force = false } = {}) {
   if (!force && currentRoute === route.id) return;
   currentRoute = route.id;
 
-  document.title = `${route.label} · Chấm Phiếu`;
+  document.title = `${route.label} · KIM Grade`;
   if (appSubtitle) appSubtitle.textContent = route.label;
   for (const btn of navHost.querySelectorAll('[data-route]')) {
     const on = btn.dataset.route === route.id;
@@ -172,10 +172,10 @@ function render(routeId, { force = false } = {}) {
 }
 
 function buildShell(root) {
-  const brand = el('a', { class: 'brand', href: '#/dashboard', 'aria-label': 'Chấm Phiếu — về tổng quan' });
+  const brand = el('a', { class: 'brand', href: '#/dashboard', 'aria-label': 'KIM Grade — về trang đầu' });
   brand.append(
     el('span', { class: 'brand-mark', html: icon('scan', 20) }),
-    el('span', { class: 'brand-text' }, el('strong', { text: 'Chấm Phiếu' }), el('small', { text: 'OMR trên máy bạn' }))
+    el('span', { class: 'brand-text' }, el('strong', { text: 'KIM Grade' }), el('small', { text: 'Chấm trắc nghiệm' }))
   );
 
   navHost = el('nav', { class: 'nav', 'aria-label': 'Điều hướng chính' });
@@ -208,12 +208,12 @@ function buildShell(root) {
     'a',
     { class: 'brand brand-mobile', href: '#/dashboard' },
     el('span', { class: 'app-logo', html: icon('scan', 21) }),
-    el('span', { class: 'app-title' }, el('strong', { text: 'Chấm Phiếu' }), appSubtitle)
+    el('span', { class: 'app-title' }, el('strong', { text: 'KIM Grade' }), appSubtitle)
   );
   installBtn = el('button', {
     type: 'button',
     class: 'icon-btn install-btn',
-    title: 'Cài Chấm Phiếu lên thiết bị',
+    title: 'Cài KIM Grade lên thiết bị',
     html: '<span>Cài app</span>',
     onclick: promptInstall,
   });
@@ -239,7 +239,7 @@ function buildShell(root) {
 
   const note = el('footer', { class: 'app-foot' });
   note.append(
-    el('span', { text: 'Chấm Phiếu · mã nguồn mở MIT · không máy chủ, không theo dõi' }),
+    el('span', { text: 'copyright@kimkenpkl' }),
     el('span', { class: 'app-foot-sep', text: '·' }),
     el('a', { href: '#/backup', text: 'Sao lưu dữ liệu' })
   );
@@ -286,7 +286,7 @@ function boot() {
       window.addEventListener('appinstalled', () => {
         installEvent = null;
         syncInstallButton();
-        toast('Đã cài Chấm Phiếu lên thiết bị', 'ok');
+        toast('Đã cài KIM Grade lên thiết bị', 'ok');
       });
       syncInstallButton();
       registerServiceWorker();
