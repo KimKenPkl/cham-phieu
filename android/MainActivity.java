@@ -487,9 +487,9 @@ public final class MainActivity extends Activity {
   }
 
   private static String sanitizeName(String name) {
-    String safe = (name == null || name.trim().isEmpty()) ? "cham-phieu-export" : name.trim();
+    String safe = (name == null || name.trim().isEmpty()) ? "kim-grade-export" : name.trim();
     safe = safe.replaceAll("[\\\\/:*?\"<>|\\x00-\\x1f]+", "-").replaceAll("\\s+", " ").trim();
-    if (safe.isEmpty()) safe = "cham-phieu-export";
+    if (safe.isEmpty()) safe = "kim-grade-export";
     if (safe.length() > 150) safe = safe.substring(safe.length() - 150);
     return safe;
   }
@@ -564,7 +564,7 @@ public final class MainActivity extends Activity {
 
     private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
     private volatile boolean collecting = false;
-    private String fileName = "cham-phieu-export";
+    private String fileName = "kim-grade-export";
     private String fileMime = "application/octet-stream";
 
     @JavascriptInterface

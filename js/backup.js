@@ -9,7 +9,10 @@ import { zipStore, unzipStore } from './zip.js';
 import { downloadBlob } from './csv.js';
 import { replaceAllData, state } from './state.js';
 
+// Định danh định dạng cũ được giữ khi xuất để bản Android 1.1 vẫn khôi phục
+// được ZIP tạo từ web mới. Khi nhập, chấp nhận cả định danh mới lẫn cũ.
 const APP = 'cham-phieu';
+const ACCEPTED_APPS = new Set([APP, 'kim-grade']);
 const VERSION = 1;
 
 async function sha256Hex(bytes) {
@@ -90,7 +93,7 @@ export async function buildBackup() {
 
   const zip = zipStore(files);
   return {
-    filename: `cham-phieu-backup-${stamp()}.zip`,
+    filename: `kim-grade-backup-${stamp()}.zip`,
     blob: new Blob([zip], { type: 'application/zip' }),
     manifest,
   };
@@ -100,6 +103,53 @@ export async function downloadBackup() {
   const { blob, filename, manifest } = await buildBackup();
   downloadBlob(filename, blob);
   return { filename, manifest };
+}
+
+
+function validateRecords(name, records) {
+  if (!Array.isArray(records)) throw new Error(`Bản sao lưu hỏng: ${name} không phải danh sách.`);
+  const ids = new Set();
+  for (const record of records) {
+    if (!record || typeof record !== 'object' || Array.isArray(record) || !String(record.id || '').trim()) {
+      throw new Error(`Bản sao lưu hỏng: một bản ghi trong ${name} thiếu mã định danh.`);
+    }
+    const id = String(record.id);
+    if (ids.has(id)) throw new Error(`Bản sao lưu hỏng: ${name} có mã định danh bị trùng (${id}).`);
+    ids.add(id);
+  }
+  return records;
+}
+
+/**
+ * Kiểm tra toàn bộ dữ liệu sao lưu trước khi ghi đè IndexedDB.
+ * Hàm thuần để test hồi quy chạy được trong Node.
+ */
+export function validateBackupData(data, fileNames = null) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('Bản sao lưu hỏng: data.json không phải đối tượng dữ liệu.');
+  }
+  if (!ACCEPTED_APPS.has(data.app)) throw new Error('Tệp sao lưu thuộc ứng dụng khác, không khôi phục.');
+  if (!Number.isFinite(Number(data.version)) || Number(data.version) < 1) {
+    throw new Error('Bản sao lưu hỏng: thiếu phiên bản định dạng.');
+  }
+  if (Number(data.version) > VERSION) {
+    throw new Error(`Bản sao lưu dùng định dạng v${data.version}, ứng dụng chỉ hiểu tới v${VERSION}.`);
+  }
+  const exams = validateRecords('kỳ thi', data.exams ?? []);
+  const students = validateRecords('học sinh', data.students ?? []);
+  const results = validateRecords('bài chấm', data.results ?? []);
+  const photos = validateRecords('ảnh phiếu', data.photos ?? []);
+  if (data.settings !== undefined && (!data.settings || typeof data.settings !== 'object' || Array.isArray(data.settings))) {
+    throw new Error('Bản sao lưu hỏng: cài đặt không hợp lệ.');
+  }
+  if (fileNames) {
+    for (const photo of photos) {
+      if (!photo.file || !fileNames.has(photo.file)) {
+        throw new Error(`Bản sao lưu thiếu tệp ảnh ${photo.file || photo.id}.`);
+      }
+    }
+  }
+  return { exams, students, results, photos, settings: data.settings };
 }
 
 /**
@@ -136,15 +186,11 @@ export async function importBackup(file) {
   } catch {
     throw new Error('data.json không đọc được (JSON hỏng).');
   }
-  if (data.app !== APP) throw new Error('Tệp sao lưu thuộc ứng dụng khác, không khôi phục.');
-  if (Number(data.version) > VERSION) {
-    throw new Error(`Bản sao lưu dùng định dạng v${data.version}, ứng dụng chỉ hiểu tới v${VERSION}.`);
-  }
+  const checked = validateBackupData(data, new Set(map.keys()));
 
   const photos = [];
-  for (const p of data.photos || []) {
+  for (const p of checked.photos) {
     const raw = map.get(p.file);
-    if (!raw) continue;
     photos.push({
       id: p.id,
       examId: p.examId,
@@ -158,17 +204,17 @@ export async function importBackup(file) {
   }
 
   await replaceAllData({
-    exams: data.exams || [],
-    students: data.students || [],
-    results: data.results || [],
+    exams: checked.exams,
+    students: checked.students,
+    results: checked.results,
     photos,
-    settings: data.settings,
+    settings: checked.settings,
   });
 
   return {
-    exams: (data.exams || []).length,
-    students: (data.students || []).length,
-    results: (data.results || []).length,
+    exams: checked.exams.length,
+    students: checked.students.length,
+    results: checked.results.length,
     photos: photos.length,
     exportedAt: data.exportedAt || '',
   };

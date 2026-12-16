@@ -3,6 +3,7 @@
  * Mỗi bản ghi là một object riêng, không ghi lại toàn bộ dữ liệu mỗi lần chấm.
  */
 
+// Tên IndexedDB cũ được giữ nguyên để bản web mới đọc tiếp dữ liệu đã lưu.
 const DB_NAME = 'cham-phieu';
 const DB_VERSION = 1;
 

@@ -206,18 +206,24 @@ export async function setActiveExam(examId) {
   notify();
 }
 
+/** Tính trước kết quả chấm lại; hàm thuần để kiểm thử không cần IndexedDB. */
+export function planRegrade(exam, results, now = new Date().toISOString()) {
+  let changed = 0;
+  const updates = [];
+  for (const r of results) {
+    if (!r.code || !exam.keys?.[r.code] || !r.answers) continue;
+    const g = gradeResult(exam, r.code, r.answers);
+    if (Math.abs((Number(r.score) || 0) - g.score) > 1e-9 || r.max !== g.max) changed += 1;
+    updates.push({ ...r, score: g.score, max: g.max, detail: g.detail, correct: g.correct, updatedAt: now });
+  }
+  return { changed, updates };
+}
+
 /** Chấm lại toàn bộ bài của một kỳ theo đáp án hiện tại. */
 export async function regradeExam(examId) {
   const exam = examById(examId);
   if (!exam) return 0;
-  let changed = 0;
-  const updates = [];
-  for (const r of resultsFor(examId)) {
-    if (!r.code || !exam.keys?.[r.code] || !r.answers) continue;
-    const g = gradeResult(exam, r.code, r.answers);
-    if (Math.abs((Number(r.score) || 0) - g.score) > 1e-9 || r.max !== g.max) changed += 1;
-    updates.push({ ...r, score: g.score, max: g.max, detail: g.detail, correct: g.correct, updatedAt: new Date().toISOString() });
-  }
+  const { changed, updates } = planRegrade(exam, resultsFor(examId));
   if (updates.length) await dbBulkPut(STORES.results, updates);
   for (const u of updates) {
     const i = state.results.findIndex((r) => r.id === u.id);
@@ -239,6 +245,17 @@ export async function clearAllData() {
 
 /** Ghi đè toàn bộ dữ liệu (dùng khi khôi phục sao lưu). */
 export async function replaceAllData({ exams = [], students = [], results = [], photos = [], settings }) {
+  // Kiểm tra khóa chính trước khi xoá: dữ liệu khôi phục hỏng không được
+  // làm mất dữ liệu hiện có rồi mới báo lỗi giữa chừng.
+  for (const [name, records] of [['kỳ thi', exams], ['học sinh', students], ['bài chấm', results], ['ảnh phiếu', photos]]) {
+    if (!Array.isArray(records)) throw new Error(`Dữ liệu khôi phục hỏng: ${name} không phải danh sách.`);
+    const ids = new Set();
+    for (const record of records) {
+      const id = String(record?.id || '').trim();
+      if (!id || ids.has(id)) throw new Error(`Dữ liệu khôi phục hỏng: ${name} thiếu hoặc trùng mã định danh.`);
+      ids.add(id);
+    }
+  }
   await dbClearAll();
   if (exams.length) await dbBulkPut(STORES.exams, exams);
   if (students.length) await dbBulkPut(STORES.students, students);
@@ -251,5 +268,6 @@ export async function replaceAllData({ exams = [], students = [], results = [], 
   state.results = results.slice().sort((a, b) => String(b.sbd || '').localeCompare(String(a.sbd || ''), 'vi'));
   state.settings = { ...DEFAULT_SETTINGS, ...(settings || {}) };
   state.activeExamId = state.exams[0]?.id || null;
+  await dbPut(STORES.meta, { key: 'activeExamId', value: state.activeExamId });
   notify();
 }

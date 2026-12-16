@@ -1,10 +1,11 @@
 {
-  "name": "cham-phieu",
-  "version": "1.0.0",
+  "name": "kim-grade",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "Chấm phiếu trắc nghiệm không cần đăng nhập: OMR thuần JavaScript, IndexedDB, sao lưu ZIP kèm ảnh phiếu.",
+  "description": "KIM Grade — chấm phiếu trắc nghiệm không cần đăng nhập: OMR thuần JavaScript, IndexedDB, sao lưu ZIP kèm ảnh phiếu.",
   "keywords": [
+    "kim-grade",
     "omr",
     "cham-bai",
     "trac-nghiem",
@@ -20,5 +21,13 @@
   "engines": {
     "node": ">=18"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "homepage": "https://kimkenpkl.github.io/kim-grade/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KimKenPkl/kim-grade.git"
+  },
+  "bugs": {
+    "url": "https://github.com/KimKenPkl/kim-grade/issues"
+  }
 }

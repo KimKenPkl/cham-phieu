@@ -1,5 +1,5 @@
 /**
- * Máy chủ tĩnh tối giản để chạy thử Chấm Phiếu trên máy.
+ * Máy chủ tĩnh tối giản để chạy thử KIM Grade trên máy.
  * Không phải dependency của ứng dụng: GitHub Pages phục vụ tệp trực tiếp.
  *
  *   node scripts/serve.mjs [--port 5173]
@@ -82,6 +82,6 @@ const server = createServer(async (req, res) => {
 });
 
 server.listen(argPort, '127.0.0.1', () => {
-  console.log(`Chấm Phiếu đang chạy: http://127.0.0.1:${argPort}`);
+  console.log(`KIM Grade đang chạy: http://127.0.0.1:${argPort}`);
   console.log(`Thư mục: ${ROOT}`);
 });
