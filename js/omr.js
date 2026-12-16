@@ -62,6 +62,55 @@ export function downscale(imageData, maxWidth) {
   return { width: nw, height: nh, data: out };
 }
 
+/**
+ * Thu nhỏ ảnh và chuyển xám trong CÙNG một lượt.
+ *
+ * Tối ưu:
+ *  - Bản cũ: thu nhỏ 4 kênh rồi quét lại toàn ảnh để tính xám = 2 lượt, gấp ~3 lần khối lượng.
+ *  - Ở đây biên của từng ô được tính một lần cho mỗi cột/hàng (không Math.floor/ceil mỗi pixel).
+ *  - Ảnh gần như không thu nhỏ (1 điểm nguồn/ô) đi đường tắt, không vào vòng trung bình.
+ *  - Ghi thẳng Uint8Array: ít bộ nhớ hơn Float32Array 4 lần, đủ chính xác để ngưỡng hoá.
+ */
+export function downscaleGray(imageData, maxWidth) {
+  const { width: w, height: h, data } = imageData;
+  const scale = w > maxWidth ? maxWidth / w : 1;
+  const nw = Math.max(1, Math.round(w * scale));
+  const nh = Math.max(1, Math.round(h * scale));
+  const gray = new Uint8Array(nw * nh);
+
+  // Biên cột/hàng: mỗi giá trị chỉ tính một lần.
+  const xs = new Int32Array(nw + 1);
+  const ys = new Int32Array(nh + 1);
+  for (let x = 0; x <= nw; x += 1) xs[x] = Math.min(w, Math.round((x * w) / nw));
+  for (let y = 0; y <= nh; y += 1) ys[y] = Math.min(h, Math.round((y * h) / nh));
+  for (let x = 0; x < nw; x += 1) if (xs[x + 1] <= xs[x]) xs[x + 1] = Math.min(w, xs[x] + 1);
+  for (let y = 0; y < nh; y += 1) if (ys[y + 1] <= ys[y]) ys[y + 1] = Math.min(h, ys[y] + 1);
+
+  for (let y = 0; y < nh; y += 1) {
+    const y0 = ys[y];
+    const y1 = ys[y + 1];
+    const sy = Math.max(1, Math.floor((y1 - y0) / 3));
+    const rowOut = y * nw;
+    for (let x = 0; x < nw; x += 1) {
+      const x0 = xs[x];
+      const x1 = xs[x + 1];
+      const sx = Math.max(1, Math.floor((x1 - x0) / 3));
+      let sum = 0;
+      let n = 0;
+      for (let yy = y0; yy < y1; yy += sy) {
+        const row = yy * w;
+        for (let xx = x0; xx < x1; xx += sx) {
+          const i = (row + xx) * 4;
+          sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          n += 1;
+        }
+      }
+      gray[rowOut + x] = (sum / n) | 0;
+    }
+  }
+  return { width: nw, height: nh, gray };
+}
+
 /** Ngưỡng Otsu trên ảnh xám. */
 export function otsu(gray) {
   const hist = new Uint32Array(256);
@@ -257,36 +306,196 @@ function bilinear(gray, w, h, x, y) {
   return a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) + c * (1 - fx) * fy + d * fx * fy;
 }
 
-/** Điểm đậm của một bong bóng: nền quanh ô trừ tâm ô. */
-export function bubbleScore(gray, w, h, H, bubble) {
-  let innerSum = 0;
-  let innerN = 0;
-  let bgSum = 0;
-  let bgN = 0;
-  const step = 0.34;
+/**
+ * Mẫu lấy điểm cho một bong bóng, tính MỘT LẦN cho cả phiếu.
+ * Bản cũ duyệt lại vòng tròn cho từng bong bóng và tính dx²+dy² mỗi điểm.
+ */
+const SAMPLES = (() => {
+  const inner = [];
+  const bg = [];
+  const step = 0.42;
   const innerR2 = BUBBLE.inner * BUBBLE.inner;
   const bgMin2 = BUBBLE.bgMin * BUBBLE.bgMin;
   const bgMax2 = BUBBLE.bgMax * BUBBLE.bgMax;
-
   for (let dy = -BUBBLE.bgMax; dy <= BUBBLE.bgMax; dy += step) {
     for (let dx = -BUBBLE.bgMax; dx <= BUBBLE.bgMax; dx += step) {
       const d2 = dx * dx + dy * dy;
-      if (d2 > bgMax2) continue;
-      const p = mapPoint(H, bubble.x + dx, bubble.y + dy);
-      const v = bilinear(gray, w, h, p.x, p.y);
-      if (d2 <= innerR2) {
-        innerSum += v;
-        innerN += 1;
-      } else if (d2 >= bgMin2) {
-        bgSum += v;
-        bgN += 1;
-      }
+      if (d2 <= innerR2) inner.push(dx, dy);
+      else if (d2 >= bgMin2 && d2 <= bgMax2) bg.push(dx, dy);
     }
   }
+  return { inner: Float64Array.from(inner), bg: Float64Array.from(bg) };
+})();
 
+/**
+ * Điểm đậm của một bong bóng: nền quanh ô trừ tâm ô.
+ *
+ * Tối ưu so với bản cũ:
+ *  - Mẫu điểm đã tính sẵn (không lặp dx/dy mỗi bong bóng).
+ *  - Dùng xấp xỉ affine tại tâm bong bóng thay vì gọi mapPoint cho từng mẫu:
+ *    với sai lệch dưới 3 mm, sai số bậc hai không đáng kể, đổi lại bớt 2 phép chia mỗi mẫu.
+ *  - Lấy mẫu điểm ảnh gần nhất thay vì nội suy song tuyến (4 lần đọc bộ nhớ → 1).
+ */
+export function bubbleScore(gray, w, h, H, bubble) {
+  const den = H[6] * bubble.x + H[7] * bubble.y + 1;
+  if (!den) return { score: 0, inner: 255, bg: 255 };
+  const nx = H[0] * bubble.x + H[1] * bubble.y + H[2];
+  const ny = H[3] * bubble.x + H[4] * bubble.y + H[5];
+  const cx = nx / den;
+  const cy = ny / den;
+
+  // Đạo hàm riêng của phép chiếu tại tâm: dùng cho mọi mẫu quanh bong bóng.
+  const d2 = den * den;
+  const ax = (H[0] * den - nx * H[6]) / d2;
+  const ay = (H[1] * den - nx * H[7]) / d2;
+  const bx = (H[3] * den - ny * H[6]) / d2;
+  const by = (H[4] * den - ny * H[7]) / d2;
+
+  const sample = (dx, dy) => {
+    const x = (cx + ax * dx + ay * dy) | 0;
+    const y = (cy + bx * dx + by * dy) | 0;
+    if (x < 0 || y < 0 || x >= w || y >= h) return 255;
+    return gray[y * w + x];
+  };
+
+  const innerOffsets = SAMPLES.inner;
+  const bgOffsets = SAMPLES.bg;
+  let innerSum = 0;
+  for (let i = 0; i < innerOffsets.length; i += 2) innerSum += sample(innerOffsets[i], innerOffsets[i + 1]);
+  let bgSum = 0;
+  for (let i = 0; i < bgOffsets.length; i += 2) bgSum += sample(bgOffsets[i], bgOffsets[i + 1]);
+
+  const innerN = innerOffsets.length / 2;
+  const bgN = bgOffsets.length / 2;
   const inner = innerN ? innerSum / innerN : 255;
   const bg = bgN ? bgSum / bgN : 255;
   return { score: bg - inner, inner, bg };
+}
+
+/** Ảnh tích luỹ (summed-area table): mỗi truy vấn hình chữ nhật chỉ còn 4 phép đọc. */
+function integralInto(bin, w, h, sum) {
+  const stride = w + 1;
+  sum.fill(0);
+  for (let y = 0; y < h; y += 1) {
+    let rowSum = 0;
+    const ro = y * w;
+    const so = (y + 1) * stride;
+    const po = y * stride;
+    for (let x = 0; x < w; x += 1) {
+      rowSum += bin[ro + x];
+      sum[so + x + 1] = sum[po + x + 1] + rowSum;
+    }
+  }
+}
+
+function boxFill(sum, w, x0, y0, x1, y1) {
+  const stride = w + 1;
+  const a = sum[y0 * stride + x0];
+  const b = sum[y0 * stride + x1];
+  const c = sum[y1 * stride + x0];
+  const d = sum[y1 * stride + x1];
+  return (d - b - c + a) / ((x1 - x0) * (y1 - y0));
+}
+
+/** Tâm khối mực quanh một điểm; lặp 2 lần để về dưới điểm ảnh. */
+function refineCenter(bin, w, h, cx, cy, size) {
+  let x = cx;
+  let y = cy;
+  const half = Math.max(3, Math.round(size / 2));
+  for (let pass = 0; pass < 2; pass += 1) {
+    const x0 = Math.max(0, Math.round(x) - half);
+    const x1 = Math.min(w - 1, Math.round(x) + half);
+    const y0 = Math.max(0, Math.round(y) - half);
+    const y1 = Math.min(h - 1, Math.round(y) + half);
+    let sx = 0;
+    let sy = 0;
+    let n = 0;
+    for (let yy = y0; yy <= y1; yy += 1) {
+      const ro = yy * w;
+      for (let xx = x0; xx <= x1; xx += 1) {
+        if (bin[ro + xx]) {
+          sx += xx;
+          sy += yy;
+          n += 1;
+        }
+      }
+    }
+    if (!n) return null;
+    x = sx / n;
+    y = sy / n;
+  }
+  return { x, y };
+}
+
+/**
+ * Tìm 4 ô định vị mà KHÔNG gán nhãn toàn bộ ảnh.
+ * Chỉ chấm mật độ ô vuông trong vùng quanh 4 góc dự kiến, nhờ ảnh tích luỹ.
+ * Nhanh hơn nhiều so với quét thành phần liên thông cả trang; nếu ảnh khó thì
+ * decodeSheet quay lại cách cũ.
+ */
+function findMarkersFast(bin, w, h, marks, sum) {
+  integralInto(bin, w, h, sum);
+  const limit = 0.32 * Math.min(w, h);
+  const out = [];
+
+  for (const m of marks) {
+    const ex = (m.x / PAGE.w) * w;
+    const ey = (m.y / PAGE.h) * h;
+    const size = Math.max(6, Math.round((m.size / PAGE.w) * w * 0.9));
+    const half = Math.max(3, size >> 1);
+    const stride = Math.max(2, Math.round(size / 5));
+    const rx0 = Math.max(0, Math.floor(ex - limit));
+    const rx1 = Math.min(w - 1, Math.ceil(ex + limit));
+    const ry0 = Math.max(0, Math.floor(ey - limit));
+    const ry1 = Math.min(h - 1, Math.ceil(ey + limit));
+
+    let best = null;
+    let bestDist = Infinity;
+    let fallback = null;
+    let fallbackFill = 0;
+
+    for (let y = ry0; y <= ry1; y += stride) {
+      for (let x = rx0; x <= rx1; x += stride) {
+        const x0 = Math.max(0, x - half);
+        const x1 = Math.min(w, x + half + 1);
+        const y0 = Math.max(0, y - half);
+        const y1 = Math.min(h, y + half + 1);
+        if (x1 - x0 < size * 0.7 || y1 - y0 < size * 0.7) continue;
+        const fill = boxFill(sum, w, x0, y0, x1, y1);
+        if (fill > fallbackFill) {
+          fallbackFill = fill;
+          fallback = { x, y, fill };
+        }
+        if (fill < 0.45) continue;
+        const dist = Math.hypot(x - ex, y - ey);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = { x, y, fill };
+        }
+      }
+    }
+
+    const pick = best || (fallback && fallback.fill >= 0.42 ? fallback : null);
+    if (!pick) return null;
+
+    const c = refineCenter(bin, w, h, pick.x, pick.y, size * 1.3);
+    if (!c) return null;
+    out.push({
+      cx: c.x,
+      cy: c.y,
+      x0: Math.round(c.x - size / 2),
+      y0: Math.round(c.y - size / 2),
+      w: size,
+      h: size,
+      area: size * size * Math.min(1, pick.fill),
+    });
+  }
+
+  // 4 tâm phải tạo thành tứ giác đủ lớn — tránh nhận nhầm 4 bong bóng ở một góc.
+  const d01 = Math.hypot(out[0].cx - out[1].cx, out[0].cy - out[1].cy);
+  const d12 = Math.hypot(out[1].cx - out[2].cx, out[1].cy - out[2].cy);
+  if (d01 < 0.35 * w || d12 < 0.35 * h) return null;
+  return out;
 }
 
 /**
@@ -297,22 +506,31 @@ export function bubbleScore(gray, w, h, H, bubble) {
  */
 export function decodeSheet(imageData, sheet, opts = {}) {
   const maxWidth = opts.maxWidth ?? 1100;
-  const img = downscale(imageData, maxWidth);
-  const { width: w, height: h, data } = img;
-  const gray = toGray(data, w, h);
+  const { width: w, height: h, gray } = downscaleGray(imageData, maxWidth);
   const threshold = otsu(gray);
 
   const bin = new Uint8Array(w * h);
-  for (let i = 0; i < gray.length; i += 1) bin[i] = gray[i] < threshold ? 1 : 0;
+  const scratch = new Uint32Array((w + 1) * (h + 1));
+  const fillBinary = (t) => {
+    for (let i = 0; i < gray.length; i += 1) bin[i] = gray[i] < t ? 1 : 0;
+  };
 
-  const blobs = components(bin, w, h);
-  let found = pickMarkers(blobs, w, h, sheet.markers);
+  fillBinary(threshold);
+  let found = findMarkersFast(bin, w, h, sheet.markers, scratch);
 
-  // Nếu ảnh hơi sáng/tối, thử lại với ngưỡng dịch nhẹ trước khi bỏ cuộc.
+  // Ảnh hơi sáng/tối: thử lại với ngưỡng dịch nhẹ trước khi bỏ cuộc.
   if (!found) {
     for (const delta of [12, -12, 24, -24]) {
-      const t2 = clamp(threshold + delta, 5, 250);
-      for (let i = 0; i < gray.length; i += 1) bin[i] = gray[i] < t2 ? 1 : 0;
+      fillBinary(clamp(threshold + delta, 5, 250));
+      found = findMarkersFast(bin, w, h, sheet.markers, scratch);
+      if (found) break;
+    }
+  }
+
+  // Ảnh khó (mất góc, tương phản lạ): quay lại cách cũ — gán nhãn toàn bộ ảnh.
+  if (!found) {
+    for (const t of [threshold, threshold + 12, threshold - 12, threshold + 24, threshold - 24]) {
+      fillBinary(clamp(t, 5, 250));
       found = pickMarkers(components(bin, w, h), w, h, sheet.markers);
       if (found) break;
     }

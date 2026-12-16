@@ -18,6 +18,11 @@ export const DEFAULT_SECTIONS = Object.freeze({
     part2: Object.freeze({ count: 0, ideas: 0, points: Object.freeze([]) }),
     part3: Object.freeze({ count: 0, pointsEach: 0, digits: 0 }),
   }),
+  '12-4-6': Object.freeze({
+    part1: Object.freeze({ count: 12, pointsEach: 0.25 }),
+    part2: Object.freeze({ count: 4, ideas: 4, points: Object.freeze([0.1, 0.25, 0.5, 1]) }),
+    part3: Object.freeze({ count: 6, pointsEach: 0.5, digits: 4 }),
+  }),
 });
 
 export function cloneSections(kind) {

@@ -317,15 +317,16 @@ export function renderResults(root, ctx) {
     el('button', {
       type: 'button',
       class: 'btn',
-      html: icon('scan', 17) + '<span>Nhập tay</span>',
+      html: icon('scan', 17) + '<span>Chấm thêm</span>',
       onclick: () => ctx.go('scan'),
     }),
     el('button', {
       type: 'button',
-      class: 'btn',
-      html: icon('download', 17) + '<span>Xuất CSV</span>',
+      class: 'btn btn-primary',
+      html: icon('download', 17) + '<span>Tải bảng điểm (CSV)</span>',
       onclick: () => exportResults(currentExam),
     }),
+    el('button', { type: 'button', class: 'btn', text: 'Tổng hợp điểm', onclick: () => ctx.go('stats') }),
     el('button', {
       type: 'button',
       class: 'btn',
@@ -346,7 +347,7 @@ export function renderResults(root, ctx) {
   );
 
   head.append(
-    el('div', {}, el('h1', { text: 'Kết quả' }), el('p', { class: 'page-sub', text: 'Bảng điểm, chi tiết từng câu và ảnh phiếu gốc. Sửa tay được khi OMR đọc sai.' })),
+    el('div', {}, el('h1', { text: 'Bảng điểm' }), el('p', { class: 'page-sub', text: 'Chọn kỳ thi, tải điểm về mở bằng Excel hoặc xem tổng hợp.' })),
     actions
   );
 

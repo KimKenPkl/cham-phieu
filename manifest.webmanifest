@@ -1,0 +1,36 @@
+{
+  "name": "Chấm Phiếu — chấm trắc nghiệm trên điện thoại",
+  "short_name": "Chấm Phiếu",
+  "description": "In phiếu A4, chụp ảnh bằng điện thoại, máy tự đọc bong bóng. Không đăng nhập, không giới hạn lượt chấm, dữ liệu nằm trên máy bạn.",
+  "lang": "vi",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#fdf8f5",
+  "theme_color": "#f04e23",
+  "categories": ["education", "productivity", "utilities"],
+  "icons": [
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    {
+      "name": "Chấm bài mới",
+      "short_name": "Chấm bài",
+      "description": "Mở màn quét phiếu",
+      "url": "./#/scan",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Kết quả",
+      "short_name": "Kết quả",
+      "description": "Xem bài đã chấm",
+      "url": "./#/results",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

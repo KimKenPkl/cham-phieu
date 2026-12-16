@@ -268,6 +268,38 @@ test('OMR báo lỗi rõ khi ảnh trắng không có ô định vị', () => {
   assert.throws(() => decodeSheet(blank, sheet), /ô đen định vị/);
 });
 
+const { importAnswerKeys } = await import('../js/key-import.js');
+
+test('Nhập bảng ngang SmartTest/YoungMix, giữ mã có số 0 đầu', () => {
+  const nums = (n) => Array.from({ length: n }, (_, i) => String(i + 1));
+  for (const tfCount of [16, 32]) {
+    const header = ['Đề\\câu', ...nums(40), ...nums(tfCount / 4).flatMap((q) => [...'abcd'].map((x) => q + x)), ...nums(6)];
+    const row = ['0101', ...Array(12).fill('A'), ...Array(28).fill(''), ...Array(4).fill(['D', 'S', 'D', 'S']).flat(), ...Array(tfCount - 16).fill(''), ...Array(6).fill('1,5')];
+    const { codes, keys } = importAnswerKeys([[header, row]], cloneSections('12-4-6'));
+    assert.deepEqual(codes, ['0101']);
+    assert.equal(keys['0101'].part2[3], 'ĐSĐS');
+    assert.equal(keys['0101'].part3[5], '1,5');
+    assert.throws(() => importAnswerKeys([[header, row]], cloneSections('3part')), /thiếu hoặc sai/);
+  }
+});
+
+test('Nhập bảng dọc, không bỏ qua câu thiếu', () => {
+  const header = ['Câu\\Mã đề', '101'];
+  const rows = [...Array(18).fill('A'), ...Array(4).fill('ĐSĐS'), ...Array(6).fill('0')].map((v, i) => [i + 1, v]);
+  assert.equal(importAnswerKeys([[header, ...rows]], cloneSections('3part')).keys[101].part3[5], '0');
+  assert.throws(() => importAnswerKeys([[header, ...rows.slice(1)]], cloneSections('3part')), /câu 1/);
+});
+
+test('OMR đọc phiếu 12/4/6 và chấm đúng thang 10', () => {
+  const exam = makeExam();
+  exam.sections = cloneSections('12-4-6');
+  const key = exam.keys[101];
+  key.part1.length = 12;
+  const result = decodeSheet(renderSheetImage('12-4-6', { code: '101', ...key }), buildSheet('12-4-6'));
+  assert.equal(result.code, '101');
+  assert.equal(gradeResult(exam, result.code, result.answers).score, 10);
+});
+
 // ---------------------------------------------------------------- summary
 
 console.log(`\n${passed} test đạt, ${failures.length} lỗi`);

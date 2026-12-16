@@ -1,5 +1,9 @@
 # Chấm Phiếu
 
+**[Mở Chấm Phiếu](https://kimkenpkl.github.io/cham-phieu/)** → **Tạo kỳ thi** → chọn loại phiếu và nhập Excel SmartTest / YoungMix (`.xlsx`) hoặc nhập đáp án bằng tay → **Tạo và đi chấm** → **Bảng điểm** để tải CSV hoặc xem tổng hợp.
+
+File Excel chỉ cung cấp đáp án, không mang theo thang điểm. Hãy kiểm tra cấu trúc đề và thang điểm của loại phiếu trước khi chấm. Để chấm qua ảnh, dùng phiếu in từ Chấm Phiếu.
+
 Chấm phiếu trắc nghiệm **ngay trong trình duyệt** — mở web là dùng, không đăng nhập, không máy chủ, không giới hạn lượt chấm.
 
 In phiếu A4 → chụp ảnh bằng điện thoại → bộ đọc tìm 4 ô định vị, chỉnh phối cảnh, đọc bong bóng → lưu điểm, phổ điểm và phân tích từng câu. Toàn bộ dữ liệu nằm trong IndexedDB của máy bạn; ảnh phiếu cũng ở đó, không tải lên đâu cả.
@@ -17,7 +21,7 @@ Tôi dùng thử một công cụ chấm phiếu phổ biến (ChamPro) và ghi 
 | Dữ liệu nằm trong `localStorage` dạng JSON thuần: xoá cache là mất, dữ liệu lớn thì chậm, ai mở máy cũng đọc được | **IndexedDB**, mỗi bản ghi một object; ảnh phiếu lưu dạng Blob trong store riêng, không nhồi vào JSON |
 | Đồng bộ qua một worker `*-staging` — hạ tầng thử nghiệm, tài khoản trả phí vẫn báo "chưa được mở đồng bộ" | **Không có đồng bộ**. Không có gì để hỏng. Sao lưu bằng **một tệp ZIP** (`data.json` + `manifest.json` có SHA-256 + `photos/*.jpg`), khôi phục được trên máy khác |
 | Phụ thuộc CDN: SheetJS, opencv-js, jsQR, unpkg — mất mạng hoặc CDN đổi là hỏng | **Không dependency**. OMR, ZIP, CSV, SVG, nén ảnh đều viết thuần JS trong repo. Trang tĩnh, tải một lần, chạy offline |
-| Lệch phiên bản giữa web v15 / script v24 / APK 14.5 / Play v16 / tài liệu 1.4.17 | Một phiên bản, một `index.html`, không service worker — không kẹt bản cũ |
+| Lệch phiên bản giữa web v15 / script v24 / APK 14.5 / Play v16 / tài liệu 1.4.17 | Một bản web cài được trên điện thoại; service worker ưu tiên mạng, dùng bản lưu khi offline |
 | Thanh toán thủ công qua chuyển khoản + Zalo, không rõ trạng thái kích hoạt | **Miễn phí, không tài khoản, không giới hạn lượt chấm**. Không có gì để mua |
 | Không có CSP/HSTS trên trang thanh toán và trang chấm | Trang tĩnh không form đăng nhập, không cookie, không gọi API ra ngoài. Không có bí mật nào để đánh cắp |
 | Sửa đáp án sau khi chấm phải sửa từng bài | **Chấm lại toàn bộ kỳ thi** một nút: đổi đáp án xong, mọi bài được tính lại và báo số bài thay đổi điểm |
@@ -56,7 +60,7 @@ Thông tin về sản phẩm khác lấy từ trang công khai của họ (12/20
 
 Mẹo để đọc chính xác: nền sáng đều, chụp từ trên xuống thấy đủ 4 góc, tô kín ô, tẩy sạch khi đổi đáp án. Ảnh nghiêng nhẹ vẫn đọc được (đã test 2°); nghiêng quá 20° hoặc giấy cong dễ sai.
 
-## 4. Hai loại phiếu
+## 4. Các loại phiếu
 
 **Phiếu 3 phần** — 10 điểm:
 
@@ -67,6 +71,8 @@ Mẹo để đọc chính xác: nền sáng đều, chụp từ trên xuống th
 | III. Trả lời ngắn | 6 | 0,25đ/câu, ghi 4 cột ký tự (số và dấu phẩy) |
 
 **Phiếu 120 câu** — 120 câu × 4 lựa chọn, 4 cột × 30 dòng, dùng cho đề dài hoặc thi thử.
+
+**Phiếu 12/4/6** — 12 câu trắc nghiệm × 0,25 điểm, 4 câu đúng/sai theo thang ở trên và 6 câu trả lời ngắn × 0,5 điểm.
 
 Phần II cho phép `*` để bỏ qua một ý khi chấm. Phần III nhận cả `1,5` và `1.5`, có dung sai tùy chọn (ví dụ ±0,05).
 

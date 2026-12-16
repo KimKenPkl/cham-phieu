@@ -1,6 +1,6 @@
 import { el, icon, openModal, closeModal, confirmDialog, toast, emptyState, fmtNum } from './common.js';
 import { state, examById, studentBySbd, upsertResult, savePhoto, setActiveExam, uid } from '../state.js';
-import { buildSheet } from '../layout.js';
+import { buildSheet, sheetBadge } from '../layout.js';
 import { decodeSheet } from '../omr.js';
 import { gradeResult, totalMax } from '../grader.js';
 import { createAnswerForm } from './answer-form.js';
@@ -491,24 +491,27 @@ export function renderScan(root, ctx) {
   );
   select.value = exam?.id || '';
 
-  const actions = el('div', { class: 'btn-row' });
+  const actions = el('div', { class: 'btn-row scan-actions' });
   actions.append(
     el('button', {
       type: 'button',
-      class: 'btn btn-primary',
+      class: 'btn btn-primary btn-camera',
+      disabled: !exam,
+      html: icon('camera', 18) + '<span>Chụp phiếu</span>',
+      onclick: () => cameraInput.click(),
+    }),
+    el('button', {
+      type: 'button',
+      class: 'btn btn-upload',
+      disabled: !exam,
       html: icon('scan', 18) + '<span>Tải ảnh lên</span>',
       onclick: () => fileInput.click(),
     }),
     el('button', {
       type: 'button',
       class: 'btn',
-      html: icon('camera', 18) + '<span>Chụp ảnh</span>',
-      onclick: () => cameraInput.click(),
-    }),
-    el('button', {
-      type: 'button',
-      class: 'btn',
       html: icon('edit', 18) + '<span>Nhập tay</span>',
+      disabled: !exam,
       onclick: () => {
         if (!exam) {
           toast('Chọn kỳ thi trước', 'warn');
@@ -519,7 +522,7 @@ export function renderScan(root, ctx) {
     })
   );
 
-  head.append(el('div', {}, el('h1', { text: 'Quét phiếu' }), el('p', { class: 'page-sub', text: 'Chụp đủ 4 góc phiếu, nền sáng, không nghiêng quá 20°. Tải nhiều ảnh một lúc — máy đọc lần lượt.' })), actions);
+  head.append(el('div', {}, el('h1', { text: 'Chấm bài' }), el('p', { class: 'page-sub', text: 'Dùng mẫu in từ Chấm Phiếu. Chụp đủ bốn góc, kiểm tra thông tin rồi lưu điểm.' })), actions);
 
   const fileInput = el('input', { type: 'file', accept: 'image/*', multiple: true, style: { display: 'none' } });
   const cameraInput = el('input', { type: 'file', accept: 'image/*', capture: 'environment', style: { display: 'none' } });
@@ -539,7 +542,7 @@ export function renderScan(root, ctx) {
       ? el(
           'div',
           { class: 'chips' },
-          el('span', { class: 'chip', text: exam.sheetKind === '120q' ? 'Phiếu 120 câu' : 'Phiếu 3 phần' }),
+          el('span', { class: 'chip', text: sheetBadge(exam.sheetKind) }),
           el('span', { class: 'chip', text: `${exam.sections.part1.count + exam.sections.part2.count + exam.sections.part3.count} câu` }),
           el('span', { class: 'chip', text: `${(exam.codes || []).length} mã đề` }),
           Object.keys(exam.keys || {}).length ? null : el('span', { class: 'chip chip-warn', text: 'chưa có đáp án' })
@@ -567,6 +570,7 @@ export function renderScan(root, ctx) {
   });
 
   root.append(head, fileInput, cameraInput, examCard);
+  if (exam) root.append(el('a', { class: 'btn', href: '#/results', text: 'Xem bảng điểm đã lưu' }));
 
   if (!state.exams.length) {
     const empty = el('section', { class: 'card' });

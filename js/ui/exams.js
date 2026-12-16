@@ -1,7 +1,9 @@
 import { el, icon, openModal, closeModal, confirmDialog, toast, emptyState, field, fmtNum, fmtDate } from './common.js';
 import { state, saveExam, deleteExam, setActiveExam, resultsFor, examById } from '../state.js';
 import { cloneSections } from '../grader.js';
-import { buildSheet } from '../layout.js';
+import { buildSheet, sheetBadge } from '../layout.js';
+import { importAnswerKeys } from '../key-import.js';
+import { readXlsx } from '../xlsx.js';
 import { printSheets } from '../render-svg.js';
 import { toCSV, parseCSV, downloadText, safeName } from '../csv.js';
 
@@ -173,10 +175,10 @@ function openPrintDialog(exam) {
     })
   );
 
-  openModal({ title: 'In phiếu trả lời', subtitle: `${exam.name} · ${exam.sheetKind === '120q' ? '120 câu' : '3 phần'}`, body, footer });
+  openModal({ title: 'In phiếu trả lời', subtitle: `${exam.name} · ${sheetBadge(exam.sheetKind)}`, body, footer });
 }
 
-export function openExamEditor(examId = null, onSaved = () => {}) {
+export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3part') {
   const source = examId ? examById(examId) : null;
   const hasResults = source ? resultsFor(source.id).length > 0 : false;
 
@@ -186,11 +188,11 @@ export function openExamEditor(examId = null, onSaved = () => {}) {
         id: null,
         name: '',
         className: '',
-        sheetKind: '3part',
+        sheetKind,
         tolerance: 0,
         codes: ['101'],
-        sections: cloneSections('3part'),
-        keys: { 101: emptyKey(cloneSections('3part')) },
+        sections: cloneSections(sheetKind),
+        keys: {},
       };
 
   draft.codes = Array.isArray(draft.codes) && draft.codes.length ? draft.codes : ['101'];
@@ -207,6 +209,7 @@ export function openExamEditor(examId = null, onSaved = () => {}) {
     'select',
     { disabled: hasResults },
     el('option', { value: '3part', text: 'Phiếu 3 phần — 18 TN · 4 Đ/S · 6 ngắn' }),
+    el('option', { value: '12-4-6', text: 'Phiếu 3 phần — 12 TN · 4 Đ/S · 6 ngắn' }),
     el('option', { value: '120q', text: 'Phiếu 120 câu — 120 TN' })
   );
   kindSelect.value = draft.sheetKind;
@@ -217,6 +220,8 @@ export function openExamEditor(examId = null, onSaved = () => {}) {
   const tabHost = el('div', { class: 'code-tabs' });
   const keyHost = el('div', { class: 'key-editor' });
   const keySummary = el('span', { class: 'muted' });
+  const excelInput = el('input', { type: 'file', accept: '.xlsx', 'aria-label': 'Chọn tệp đáp án SmartTest hoặc YoungMix' });
+  const excelStatus = el('p', { role: 'status', class: 'muted' });
 
   const body = el('div', { class: 'exam-editor' });
 
@@ -233,7 +238,41 @@ export function openExamEditor(examId = null, onSaved = () => {}) {
   const keySection = el('section', { class: 'key-section' });
   const keyHead = el('div', { class: 'key-head' });
   keyHead.append(el('div', {}, el('h3', { text: 'Đáp án' }), keySummary), el('div', { class: 'btn-row compact' }));
-  keySection.append(keyHead, tabHost, keyHost);
+  keySection.append(
+    keyHead,
+    field('Nhập Excel SmartTest / YoungMix', excelInput, 'Chọn loại phiếu phía trên, rồi mở tệp .xlsx. File chỉ chứa đáp án; thang điểm theo loại phiếu.'),
+    excelStatus, tabHost, keyHost
+  );
+  excelInput.addEventListener('change', async () => {
+    const file = excelInput.files?.[0];
+    if (!file) return;
+    const kind = draft.sheetKind;
+    excelInput.disabled = true;
+    excelStatus.textContent = 'Đang đọc đáp án…';
+    try {
+      if (!/\.xlsx$/i.test(file.name) || file.size > 8 * 1024 * 1024) throw new Error('Chọn tệp .xlsx không quá 8 MB.');
+      const imported = importAnswerKeys(await readXlsx(await file.arrayBuffer()), draft.sections);
+      if (kind !== draft.sheetKind) throw new Error('Loại phiếu đã đổi. Hãy chọn lại tệp.');
+      const keep = draft.codes.filter((c) => !imported.codes.includes(c) && (source || filledCount(draft.keys[c])));
+      if (keep.length + imported.codes.length > 20) throw new Error('Chỉ hỗ trợ tối đa 20 mã đề.');
+      if (imported.codes.some((c) => filledCount(draft.keys[c])) && !window.confirm('Thay đáp án của các mã đề trùng trong tệp Excel?')) {
+        excelStatus.textContent = 'Đã huỷ nhập Excel.';
+        return;
+      }
+      draft.codes = [...imported.codes, ...keep];
+      draft.keys = Object.assign(Object.create(null), draft.keys, imported.keys);
+      selectedCode = imported.codes[0];
+      codesInput.value = draft.codes.join(', ');
+      renderTabs();
+      renderKeys();
+      excelStatus.textContent = `Đã đọc ${imported.codes.length} mã đề. Kiểm tra đáp án rồi bấm ${source ? 'Lưu thay đổi' : 'Tạo và đi chấm'}.`;
+    } catch (err) {
+      excelStatus.textContent = `Không nhập được: ${err.message}`;
+    } finally {
+      excelInput.value = '';
+      excelInput.disabled = false;
+    }
+  });
 
   const toolbar = keyHead.lastChild;
   toolbar.append(
@@ -520,7 +559,7 @@ export function openExamEditor(examId = null, onSaved = () => {}) {
     el('button', {
       type: 'button',
       class: 'btn btn-primary',
-      html: icon('check', 17) + `<span>${source ? 'Lưu thay đổi' : 'Tạo kỳ thi'}</span>`,
+      html: icon('check', 17) + `<span>${source ? 'Lưu thay đổi' : 'Tạo và đi chấm'}</span>`,
       onclick: async () => {
         const name = nameInput.value.trim();
         if (!name) {
@@ -588,7 +627,7 @@ export function renderExams(root, ctx) {
       type: 'button',
       class: 'btn btn-primary',
       html: icon('plus', 18) + '<span>Tạo kỳ thi</span>',
-      onclick: () => openExamEditor(null, () => ctx.refresh()),
+      onclick: () => openExamEditor(null, () => ctx.go('scan')),
     })
   );
 
@@ -598,7 +637,7 @@ export function renderExams(root, ctx) {
       emptyState({
         title: 'Chưa có kỳ thi',
         message: 'Tạo kỳ thi đầu tiên: đặt tên, chọn loại phiếu, nhập đáp án cho mã đề 101 (hoặc mã bạn dùng).',
-        action: el('button', { type: 'button', class: 'btn btn-primary', text: 'Tạo kỳ thi', onclick: () => openExamEditor(null, () => ctx.refresh()) }),
+        action: el('button', { type: 'button', class: 'btn btn-primary', text: 'Tạo kỳ thi', onclick: () => openExamEditor(null, () => ctx.go('scan')) }),
       })
     );
   } else {
@@ -619,7 +658,7 @@ export function renderExams(root, ctx) {
             el('h3', { text: exam.name }),
             el('p', { class: 'muted', text: [exam.className, `tạo ${fmtDate(exam.createdAt)}`].filter(Boolean).join(' · ') })
           ),
-          el('span', { class: `pill ${exam.sheetKind === '120q' ? 'pill-amber' : 'pill-teal'}`, text: exam.sheetKind === '120q' ? '120 câu' : '3 phần' })
+          el('span', { class: 'pill pill-teal', text: sheetBadge(exam.sheetKind) })
         )
       );
 

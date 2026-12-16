@@ -4,7 +4,7 @@
  */
 
 import { initState, state, subscribe, examById, setActiveExam } from './state.js';
-import { el, icon, toast } from './ui/common.js';
+import { el, icon, toast, openModal, closeModal } from './ui/common.js';
 
 import { renderDashboard } from './ui/dashboard.js';
 import { renderExams, openExamEditor } from './ui/exams.js';
@@ -15,10 +15,10 @@ import { renderStudents } from './ui/students.js';
 import { renderBackup } from './ui/backup.js';
 
 const ROUTES = [
-  { id: 'dashboard', label: 'Tổng quan', icon: 'dashboard', render: renderDashboard },
-  { id: 'exams', label: 'Kỳ thi', icon: 'exam', render: renderExams },
-  { id: 'scan', label: 'Quét phiếu', icon: 'scan', render: renderScan },
-  { id: 'results', label: 'Kết quả', icon: 'results', render: renderResults },
+  { id: 'dashboard', label: 'Bắt đầu', icon: 'dashboard', render: renderDashboard },
+  { id: 'exams', label: 'Đáp án', icon: 'exam', render: renderExams },
+  { id: 'scan', label: 'Chấm bài', icon: 'scan', render: renderScan },
+  { id: 'results', label: 'Bảng điểm', icon: 'results', render: renderResults },
   { id: 'stats', label: 'Thống kê', icon: 'stats', render: renderStats },
   { id: 'students', label: 'Học sinh', icon: 'students', render: renderStudents },
   { id: 'backup', label: 'Sao lưu', icon: 'backup', render: renderBackup },
@@ -31,6 +31,77 @@ let viewHost = null;
 let navHost = null;
 let currentRoute = null;
 let unsubscribe = null;
+let appSubtitle = null;
+let installBtn = null;
+let installEvent = null;
+
+function isStandalone() {
+  return (
+    (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+    window.navigator.standalone === true
+  );
+}
+
+function syncInstallButton() {
+  if (installBtn) installBtn.hidden = isStandalone();
+}
+
+function installHelpModal() {
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+  const steps = isIOS
+    ? [
+        'Mở trang này bằng Safari (không phải trình duyệt trong app Zalo/Facebook).',
+        'Bấm nút Chia sẻ ở thanh dưới (ô vuông có mũi tên lên).',
+        'Chọn “Thêm vào MH chính” rồi bấm “Thêm”.',
+      ]
+    : [
+        'Mở menu ba chấm của Chrome ở góc trên bên phải.',
+        'Chọn “Cài đặt ứng dụng” hoặc “Thêm vào MH chính”.',
+        'Bấm “Cài đặt”. Icon Chấm Phiếu sẽ nằm cùng các app khác.',
+      ];
+  const body = el(
+    'div',
+    { class: 'install-help' },
+    el('p', { text: 'Sau khi cài, app mở toàn màn hình, có icon riêng và vẫn không cần đăng nhập.' }),
+    el('ol', {}, ...steps.map((s) => el('li', { text: s })))
+  );
+  openModal({
+    title: 'Cài Chấm Phiếu lên điện thoại',
+    subtitle: isIOS ? 'iPhone / iPad' : 'Android / máy tính',
+    body,
+    footer: el('button', { type: 'button', class: 'btn btn-primary', text: 'Đã hiểu', onclick: () => closeModal() }),
+  });
+}
+
+function promptInstall() {
+  if (installEvent) {
+    installEvent.prompt();
+    installEvent.userChoice
+      ?.then(({ outcome }) => {
+        if (outcome === 'accepted') installEvent = null;
+        syncInstallButton();
+      })
+      .catch(() => {});
+    return;
+  }
+  installHelpModal();
+}
+
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator) || !location.protocol.startsWith('http')) return;
+  navigator.serviceWorker
+    .register('./sw.js')
+    .then(() => {
+      let hadController = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController) toast('Đã có bản mới — tải lại trang để dùng.', 'ok', 6000);
+        hadController = true;
+      });
+    })
+    .catch(() => {
+      /* không có service worker vẫn dùng bình thường */
+    });
+}
 
 function parseHash() {
   const raw = String(location.hash || '').replace(/^#\/?/, '').split('?')[0].trim();
@@ -50,8 +121,11 @@ function ctxFor(routeId) {
     refresh() {
       render(parseHash(), { force: true });
     },
-    openExamEditor(examId = null) {
-      openExamEditor(examId, () => render(parseHash(), { force: true }));
+    openExamEditor(examId = null, sheetKind) {
+      openExamEditor(examId, (saved) => {
+        if (saved && !examId) location.hash = '#/scan';
+        else render(parseHash(), { force: true });
+      }, sheetKind);
     },
     route: routeId,
   };
@@ -64,6 +138,7 @@ function render(routeId, { force = false } = {}) {
   currentRoute = route.id;
 
   document.title = `${route.label} · Chấm Phiếu`;
+  if (appSubtitle) appSubtitle.textContent = route.label;
   for (const btn of navHost.querySelectorAll('[data-route]')) {
     const on = btn.dataset.route === route.id;
     btn.classList.toggle('active', on);
@@ -105,6 +180,7 @@ function buildShell(root) {
 
   navHost = el('nav', { class: 'nav', 'aria-label': 'Điều hướng chính' });
   for (const r of ROUTES) {
+    if (!['dashboard', 'exams', 'scan', 'results'].includes(r.id)) continue;
     navHost.append(
       el(
         'a',
@@ -127,9 +203,23 @@ function buildShell(root) {
   sidebar.append(foot);
 
   const topbar = el('header', { class: 'topbar' });
-  const topBrand = el('a', { class: 'brand brand-mobile', href: '#/dashboard' }, el('span', { class: 'brand-mark', html: icon('scan', 18) }), el('strong', { text: 'Chấm Phiếu' }));
+  appSubtitle = el('small', { class: 'app-sub', text: 'Tổng quan' });
+  const topBrand = el(
+    'a',
+    { class: 'brand brand-mobile', href: '#/dashboard' },
+    el('span', { class: 'app-logo', html: icon('scan', 21) }),
+    el('span', { class: 'app-title' }, el('strong', { text: 'Chấm Phiếu' }), appSubtitle)
+  );
+  installBtn = el('button', {
+    type: 'button',
+    class: 'icon-btn install-btn',
+    title: 'Cài Chấm Phiếu lên thiết bị',
+    html: '<span>Cài app</span>',
+    onclick: promptInstall,
+  });
   const topActions = el('div', { class: 'topbar-actions' });
   topActions.append(
+    installBtn,
     el('button', {
       type: 'button',
       class: 'icon-btn',
@@ -143,6 +233,7 @@ function buildShell(root) {
     })
   );
   topbar.append(topBrand, topActions);
+  syncInstallButton();
 
   viewHost = el('main', { id: 'view', class: 'content', tabindex: '-1' });
 
@@ -186,6 +277,19 @@ function boot() {
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') render(parseHash(), { force: true });
       });
+
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        installEvent = e;
+        syncInstallButton();
+      });
+      window.addEventListener('appinstalled', () => {
+        installEvent = null;
+        syncInstallButton();
+        toast('Đã cài Chấm Phiếu lên thiết bị', 'ok');
+      });
+      syncInstallButton();
+      registerServiceWorker();
     })
     .catch((err) => {
       console.error(err);
