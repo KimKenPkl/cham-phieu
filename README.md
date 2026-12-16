@@ -1,0 +1,129 @@
+# Chấm Phiếu
+
+Chấm phiếu trắc nghiệm **ngay trong trình duyệt** — mở web là dùng, không đăng nhập, không máy chủ, không giới hạn lượt chấm.
+
+In phiếu A4 → chụp ảnh bằng điện thoại → bộ đọc tìm 4 ô định vị, chỉnh phối cảnh, đọc bong bóng → lưu điểm, phổ điểm và phân tích từng câu. Toàn bộ dữ liệu nằm trong IndexedDB của máy bạn; ảnh phiếu cũng ở đó, không tải lên đâu cả.
+
+> Bản viết lại độc lập, lấy cảm hứng từ nhu cầu thực tế của giáo viên Việt Nam khi dùng các công cụ chấm phiếu hiện có. Không sao chép mã nguồn, không liên kết với ChamPro/HienSoft hay bất kỳ sản phẩm nào khác. Mã nguồn mở MIT.
+
+---
+
+## 1. Vì sao có bản này
+
+Tôi dùng thử một công cụ chấm phiếu phổ biến (ChamPro) và ghi lại 7 điểm yếu ảnh hưởng trực tiếp tới công việc của giáo viên. Bản này giữ lại phần tốt (đúng cấu trúc đề 3 phần của Bộ GD&ĐT, nhận nhiều mã đề, chấm được đáp án đồng nghĩa) và xử lý từng điểm yếu.
+
+| Điểm yếu quan sát được | Cách Chấm Phiếu xử lý |
+| --- | --- |
+| Dữ liệu nằm trong `localStorage` dạng JSON thuần: xoá cache là mất, dữ liệu lớn thì chậm, ai mở máy cũng đọc được | **IndexedDB**, mỗi bản ghi một object; ảnh phiếu lưu dạng Blob trong store riêng, không nhồi vào JSON |
+| Đồng bộ qua một worker `*-staging` — hạ tầng thử nghiệm, tài khoản trả phí vẫn báo "chưa được mở đồng bộ" | **Không có đồng bộ**. Không có gì để hỏng. Sao lưu bằng **một tệp ZIP** (`data.json` + `manifest.json` có SHA-256 + `photos/*.jpg`), khôi phục được trên máy khác |
+| Phụ thuộc CDN: SheetJS, opencv-js, jsQR, unpkg — mất mạng hoặc CDN đổi là hỏng | **Không dependency**. OMR, ZIP, CSV, SVG, nén ảnh đều viết thuần JS trong repo. Trang tĩnh, tải một lần, chạy offline |
+| Lệch phiên bản giữa web v15 / script v24 / APK 14.5 / Play v16 / tài liệu 1.4.17 | Một phiên bản, một `index.html`, không service worker — không kẹt bản cũ |
+| Thanh toán thủ công qua chuyển khoản + Zalo, không rõ trạng thái kích hoạt | **Miễn phí, không tài khoản, không giới hạn lượt chấm**. Không có gì để mua |
+| Không có CSP/HSTS trên trang thanh toán và trang chấm | Trang tĩnh không form đăng nhập, không cookie, không gọi API ra ngoài. Không có bí mật nào để đánh cắp |
+| Sửa đáp án sau khi chấm phải sửa từng bài | **Chấm lại toàn bộ kỳ thi** một nút: đổi đáp án xong, mọi bài được tính lại và báo số bài thay đổi điểm |
+
+Thêm ba thứ bản gốc chưa có:
+
+- **Soát trước khi lưu**: mỗi ảnh hiện ảnh gốc bên cạnh form đáp án, cảnh báo tô 2 ô, tô mờ, và bấm một cảnh báo là nhảy đúng câu đó.
+- **Thống kê dạy học**: phổ điểm thang 10, trung vị, độ lệch chuẩn, tỉ lệ đúng từng câu, câu khó nhất, so sánh theo lớp.
+- **Sao lưu có kiểm tra toàn vẹn**: manifest kèm SHA-256, khôi phục sai tệp là báo lỗi rõ ràng thay vì ghi đè dữ liệu.
+
+## 2. So sánh nhanh
+
+Thông tin về sản phẩm khác lấy từ trang công khai của họ (12/2026), có thể đã thay đổi.
+
+| | **Chấm Phiếu** | ChamPro | chamthi.com / chamnhanh.net | ZipGrade | Gradescope |
+| --- | --- | --- | --- | --- | --- |
+| Tài khoản | Không | Có | Có | Có | Có |
+| Dữ liệu lưu ở | Máy bạn (IndexedDB) | Máy + sync (staging) | Máy chủ nhà cung cấp | Máy + cloud tài khoản | Cloud |
+| Chi phí | 0 | 99.000đ/năm · 299.000đ trọn đời | Theo gói | Miễn phí 100 lượt/tháng · 6,99 USD/năm không giới hạn | Theo khóa học/tổ chức |
+| Chạy offline | Có (sau lần tải đầu) | Một phần | Không | Có | Không |
+| Phiếu 3 phần (18 TN · 4 Đ/S · 6 ngắn) | Có | Có | Tùy phiếu QM | Không (tự định nghĩa câu) | Không |
+| Sửa đáp án rồi chấm lại toàn bộ | Có | Không | Không rõ | Có | Có |
+| Phân tích từng câu / phổ điểm | Có | Hạn chế | Có | Có | Rất mạnh |
+| Xuất bảng điểm | CSV | Có | Có | CSV | CSV |
+| Phù hợp nhất | Lớp học, chấm nhanh, không muốn phụ thuộc dịch vụ | Lớp học | Trường/lớp có tài khoản | Lớp học quốc tế | Đại học, bài tự luận nộp scan |
+
+Điểm mạnh thật của đối thủ, nói cho công bằng: ZipGrade có app di động mượt và kho phiếu in sẵn; chamthi.com/chamnhanh.net có hệ sinh thái trộn đề, tạo đề, chấm thi và hỗ trợ tiếng Việt; Gradescope chấm cả bài tự luận viết tay và rubric rất tốt. Chấm Phiếu chỉ làm đúng một việc: phiếu trắc nghiệm A4, tại chỗ, không tài khoản.
+
+## 3. Dùng trong 5 bước
+
+1. **Tạo kỳ thi** — đặt tên, chọn phiếu, nhập mã đề (ví dụ `101, 102`). Mỗi mã có bộ đáp án riêng.
+2. **Nhập đáp án** — gõ trực tiếp, dán nhanh (`1 A` mỗi dòng), hoặc nhập CSV 4 cột `Mã đề, Phần, Câu, Đáp án`.
+3. **In phiếu** — in đúng 100%, A4 dọc, **không** chọn "Fit to page". 4 ô đen ở góc là mốc căn chỉnh.
+4. **Quét** — tải nhiều ảnh một lúc hoặc chụp bằng điện thoại. Máy đọc lần lượt; ảnh nào lỗi thì báo lỗi riêng, không chặn cả hàng đợi.
+5. **Soát & lưu** — kiểm tra SBD, mã đề, các câu bị cảnh báo; lưu xong tự mở bài kế tiếp.
+
+Mẹo để đọc chính xác: nền sáng đều, chụp từ trên xuống thấy đủ 4 góc, tô kín ô, tẩy sạch khi đổi đáp án. Ảnh nghiêng nhẹ vẫn đọc được (đã test 2°); nghiêng quá 20° hoặc giấy cong dễ sai.
+
+## 4. Hai loại phiếu
+
+**Phiếu 3 phần** — 10 điểm:
+
+| Phần | Số câu | Thang điểm |
+| --- | --- | --- |
+| I. Trắc nghiệm | 18 | 0,25đ/câu |
+| II. Đúng/Sai | 4 câu × 4 ý | 1 ý 0,1 · 2 ý 0,25 · 3 ý 0,5 · 4 ý 1,0 |
+| III. Trả lời ngắn | 6 | 0,25đ/câu, ghi 4 cột ký tự (số và dấu phẩy) |
+
+**Phiếu 120 câu** — 120 câu × 4 lựa chọn, 4 cột × 30 dòng, dùng cho đề dài hoặc thi thử.
+
+Phần II cho phép `*` để bỏ qua một ý khi chấm. Phần III nhận cả `1,5` và `1.5`, có dung sai tùy chọn (ví dụ ±0,05).
+
+## 5. OMR chạy thế nào
+
+Không OpenCV, không WASM, không CDN:
+
+1. Thu nhỏ ảnh về ≤1200 px, chuyển xám, ngưỡng **Otsu** (thử thêm 4 ngưỡng lệch nếu ảnh sáng/tối).
+2. Tìm **connected components**, lọc 4 ô đen lớn nhất ở 4 góc theo vị trí tương đối.
+3. Giải **homography 4 điểm** từ toạ độ mm của phiếu in sang toạ độ pixel của ảnh.
+4. Với mỗi bong bóng: lấy mẫu vòng trong (r = 1,15 mm) và vòng nền (2,45–3,0 mm), tính độ tương phản.
+5. Ngưỡng tô thật ≥ 42, tô mờ ≥ 24; hai ô cùng vượt 90% ngưỡng và sát nhau → cảnh báo "tô 2 ô".
+
+Vì bản in và bộ đọc dùng **cùng một mô tả layout milimét** (`js/layout.js`), không có chuyện "bản in khác bản đọc".
+
+## 6. Dữ liệu và quyền riêng tư
+
+- Không đăng nhập, không cookie, không analytics, không gọi mạng sau khi tải trang.
+- Kỳ thi, học sinh, bài chấm: IndexedDB. Ảnh phiếu: Blob trong store `photos`.
+- **Sao lưu ZIP** ở màn Sao lưu: `data.json` + `manifest.json` (SHA-256) + `photos/*.jpg`. Khôi phục sẽ thay toàn bộ dữ liệu hiện có, và có kiểm tra toàn vẹn trước khi ghi.
+- Xoá dữ liệu trình duyệt là mất dữ liệu. Hãy xuất ZIP sau mỗi buổi chấm, và bật "lưu trữ bền vững" trong màn Sao lưu.
+
+Giới hạn đã biết: không đồng bộ nhiều máy; không đọc chữ viết tay; phiếu cong mạnh hoặc thiếu góc sẽ báo lỗi thay vì đoán bừa; Phần III chỉ ghi được 4 ký tự mỗi câu.
+
+## 7. Chạy local
+
+```bash
+git clone https://github.com/KimKenPkl/cham-phieu.git
+cd cham-phieu
+npm run serve          # http://127.0.0.1:5173
+npm test               # 14 test layout / chấm điểm / OMR / ZIP
+```
+
+Không cần `npm install` — không có dependency.
+
+Triển khai: đẩy lên GitHub, bật Pages (branch `main`, thư mục `/`). Không cần build.
+
+## 8. Cấu trúc
+
+```
+index.html            vỏ ứng dụng
+css/app.css           giao diện, responsive, không webfont CDN
+js/app.js             điều hướng hash, dựng khung
+js/layout.js          toạ độ mm của mốc và bong bóng (nguồn sự thật duy nhất)
+js/render-svg.js      in phiếu A4 từ layout
+js/omr.js             Otsu, connected components, homography, đọc bong bóng
+js/grader.js          thang điểm 3 phần, đáp án đồng nghĩa, dung sai
+js/state.js           API IndexedDB + trạng thái ứng dụng
+js/store.js           wrapper IndexedDB
+js/zip.js             ZIP store + giải nén thuần JS
+js/csv.js             CSV RFC 4180 kèm BOM cho Excel
+js/backup.js          xuất/khôi phục ZIP có SHA-256
+js/ui/*.js            từng màn hình
+tests/run.mjs         14 test không cần trình duyệt
+scripts/serve.mjs     máy chủ tĩnh để chạy thử
+```
+
+## 9. Giấy phép
+
+MIT. Dùng, sửa, bán lại đều được; giữ nguyên thông báo bản quyền.

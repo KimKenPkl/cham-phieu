@@ -1,0 +1,15 @@
+# Hệ điều hành / trình soạn thảo
+.DS_Store
+Thumbs.db
+desktop.ini
+*.local
+.vscode/
+.idea/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Bản sao lưu xuất ra khi thử nghiệm
+*.zip
+!tests/fixtures/**/*.zip

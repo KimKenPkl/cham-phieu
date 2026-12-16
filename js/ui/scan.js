@@ -1,0 +1,643 @@
+import { el, icon, openModal, closeModal, confirmDialog, toast, emptyState, fmtNum } from './common.js';
+import { state, examById, studentBySbd, upsertResult, savePhoto, setActiveExam, uid } from '../state.js';
+import { buildSheet } from '../layout.js';
+import { decodeSheet } from '../omr.js';
+import { gradeResult, totalMax } from '../grader.js';
+import { createAnswerForm } from './answer-form.js';
+
+let queue = [];
+let busy = false;
+let queueHost = null;
+let progressHost = null;
+let rootRef = null;
+
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
+
+function revokeQueue() {
+  for (const item of queue) {
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  }
+}
+
+function resetQueue() {
+  revokeQueue();
+  queue = [];
+}
+
+function loadViaImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Trình duyệt không đọc được ảnh này. Hãy dùng JPG/PNG hoặc chụp lại.'));
+    };
+    img.src = url;
+  });
+}
+
+async function decodeFile(file, exam) {
+  let bitmap = null;
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch {
+    try {
+      bitmap = await createImageBitmap(file);
+    } catch {
+      bitmap = await loadViaImage(file);
+    }
+  }
+
+  const maxW = 1600;
+  const scale = Math.min(1, maxW / (bitmap.width || 1));
+  const w = Math.max(1, Math.round((bitmap.width || 1) * scale));
+  const h = Math.max(1, Math.round((bitmap.height || 1) * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(bitmap, 0, 0, w, h);
+  bitmap.close?.();
+
+  const imageData = ctx.getImageData(0, 0, w, h);
+
+  const pw = Math.min(760, w);
+  const ph = Math.max(1, Math.round((h * pw) / w));
+  const preview = document.createElement('canvas');
+  preview.width = pw;
+  preview.height = ph;
+  const pctx = preview.getContext('2d');
+  pctx.fillStyle = '#ffffff';
+  pctx.fillRect(0, 0, pw, ph);
+  pctx.drawImage(canvas, 0, 0, pw, ph);
+  const blob = await new Promise((resolve) => preview.toBlob(resolve, 'image/jpeg', 0.72));
+
+  const decoded = decodeSheet(imageData, buildSheet(exam.sheetKind), { maxWidth: 1200 });
+
+  return {
+    previewBlob: blob,
+    previewUrl: URL.createObjectURL(blob),
+    width: w,
+    height: h,
+    decoded,
+  };
+}
+
+function sectionQuestionNo(exam, key) {
+  const [sec, q] = String(key).split('|');
+  const n = Number(q);
+  if (sec === 'part1') return String(n + 1);
+  if (sec === 'part2') return String(exam.sections.part1.count + n + 1);
+  if (sec === 'part3') return String(exam.sections.part1.count + exam.sections.part2.count + n + 1);
+  if (sec === 'sbd') return `SBD cột ${n + 1}`;
+  if (sec === 'code') return `Mã đề cột ${n + 1}`;
+  return `${sec} ${q}`;
+}
+
+function flagText(exam, f) {
+  const q = sectionQuestionNo(exam, f.key);
+  if (f.type === 'double') return `${q}: tô 2 ô (${f.chosen}/${f.other})`;
+  if (f.type === 'faint') return `${q}: ô tô mờ`;
+  return `${q}: cần soát`;
+}
+
+function openReview(item) {
+  const exam = examById(state.activeExamId);
+  if (!exam) return;
+
+  const decoded = item.decoded || {
+    sbd: '',
+    code: '',
+    answers: { part1: [], part2: [], part3: [] },
+    flags: [],
+  };
+
+  const sbdInput = el('input', {
+    type: 'text',
+    class: 'input',
+    inputmode: 'numeric',
+    autocomplete: 'off',
+    maxlength: 12,
+    value: decoded.sbd || '',
+    placeholder: 'VD: 01234',
+  });
+  const codeInput = el('input', {
+    type: 'text',
+    class: 'input',
+    autocomplete: 'off',
+    maxlength: 8,
+    value: decoded.code || exam.codes?.[0] || '',
+    placeholder: exam.codes?.[0] || '101',
+  });
+  const studentNote = el('p', { class: 'muted small' });
+  const scoreBox = el('div', { class: 'score-preview' });
+  const flagList = el('div', { class: 'flag-list' });
+
+  const form = createAnswerForm({
+    sections: exam.sections,
+    answers: decoded.answers,
+    key: exam.keys?.[decoded.code],
+    flags: decoded.flags,
+    onChange: () => updateScore(),
+  });
+
+  function refreshStudent() {
+    const sbd = sbdInput.value.trim();
+    const student = sbd ? studentBySbd(sbd) : null;
+    studentNote.textContent = student
+      ? `Khớp danh bạ: ${student.name}${student.className ? ` · ${student.className}` : ''}`
+      : sbd
+        ? 'Không có trong danh bạ — vẫn lưu bình thường.'
+        : 'Chưa nhập SBD.';
+    studentNote.classList.toggle('ok', !!student);
+  }
+
+  function updateScore() {
+    const code = codeInput.value.trim();
+    const key = exam.keys?.[code];
+    const answers = form.getAnswers();
+    if (!key) {
+      scoreBox.replaceChildren(
+        el('div', { class: 'score-main muted', text: '—' }),
+        el('div', { class: 'score-label', text: code ? `Chưa có đáp án cho mã ${code}` : 'Chưa nhập mã đề' })
+      );
+      scoreBox.classList.add('warn');
+      return;
+    }
+    const g = gradeResult(exam, code, answers);
+    scoreBox.classList.remove('warn');
+    scoreBox.replaceChildren(
+      el('div', { class: 'score-main', text: `${fmtNum(g.score, 2)}` }),
+      el('div', { class: 'score-label', text: `điểm / ${fmtNum(g.max, 0)} · I ${g.correct.part1} · II ${g.correct.part2} ý · III ${g.correct.part3}` })
+    );
+  }
+
+  sbdInput.addEventListener('input', refreshStudent);
+  codeInput.addEventListener('change', updateScore);
+  codeInput.addEventListener('input', updateScore);
+
+  // Ảnh + cảnh báo
+  const left = el('div', { class: 'review-left' });
+  if (item.previewUrl) {
+    left.append(el('img', { class: 'review-photo', src: item.previewUrl, alt: 'Ảnh phiếu vừa chụp' }));
+  } else {
+    left.append(el('div', { class: 'review-photo placeholder', html: icon('edit', 28) + '<span>Nhập tay</span>' }));
+  }
+  left.append(el('p', { class: 'photo-note', text: 'Ảnh chỉ lưu trên máy này, không gửi lên máy chủ nào.' }));
+
+  const flags = (decoded.flags || []).filter((f) => ['part1', 'part2', 'part3'].includes(String(f.key).split('|')[0]));
+  left.append(el('h4', { class: 'flag-title', text: flags.length ? `Cần soát ${flags.length} chỗ` : 'Không có cảnh báo' }));
+  if (flags.length) {
+    for (const f of flags) {
+      flagList.append(
+        el('button', {
+          type: 'button',
+          class: 'flag-chip',
+          text: flagText(exam, f),
+          onclick: () => form.focusFlag(f.key),
+        })
+      );
+    }
+    left.append(flagList);
+  }
+
+  const right = el('div', { class: 'review-right' });
+  const meta = el('div', { class: 'form-grid cols-2' });
+  meta.append(el('label', { class: 'field' }, el('span', { class: 'field-label', text: 'Số báo danh' }), sbdInput), el('label', { class: 'field' }, el('span', { class: 'field-label', text: 'Mã đề' }), codeInput));
+  right.append(meta, studentNote, scoreBox, form.root);
+
+  const body = el('div', { class: 'review' }, left, right);
+
+  const footer = el('div', { class: 'btn-row spread' });
+  const leftBtns = el('div', { class: 'btn-row' });
+  leftBtns.append(
+    el('button', {
+      type: 'button',
+      class: 'btn',
+      text: 'Bỏ qua',
+      onclick: () => {
+        closeModal();
+        renderQueue();
+      },
+    })
+  );
+
+  const saveBtn = el('button', {
+    type: 'button',
+    class: 'btn btn-primary',
+    html: icon('check', 17) + '<span>Lưu & bài tiếp</span>',
+    onclick: async () => {
+      const sbd = sbdInput.value.trim();
+      if (!sbd) {
+        toast('Nhập số báo danh trước khi lưu', 'warn');
+        sbdInput.focus();
+        return;
+      }
+      const code = codeInput.value.trim();
+      const answers = form.getAnswers();
+      const key = exam.keys?.[code];
+      const graded = key ? gradeResult(exam, code, answers) : null;
+      const student = studentBySbd(sbd);
+
+      const existing = state.results.find((r) => r.examId === exam.id && String(r.sbd) === String(sbd));
+      if (existing) {
+        const ok = await confirmDialog({
+          title: 'Trùng số báo danh',
+          message: `SBD ${sbd} đã có bài trong kỳ này. Thay thế bài cũ?`,
+          okText: 'Thay thế',
+          danger: true,
+        });
+        if (!ok) return;
+      }
+
+      let photoId = null;
+      if (item.previewBlob) {
+        const photo = await savePhoto({
+          examId: exam.id,
+          sbd,
+          blob: item.previewBlob,
+          w: item.width,
+          h: item.height,
+          mime: 'image/jpeg',
+          createdAt: new Date().toISOString(),
+        });
+        photoId = photo.id;
+      }
+
+      await upsertResult({
+        examId: exam.id,
+        sbd,
+        name: student?.name || '',
+        code,
+        answers,
+        score: graded ? graded.score : 0,
+        max: graded ? graded.max : totalMax(exam),
+        detail: graded ? graded.detail : null,
+        correct: graded ? graded.correct : null,
+        flags: decoded.flags || [],
+        photoId,
+        source: item.file ? 'omr' : 'manual',
+        note: key ? '' : 'Chưa có đáp án cho mã đề này',
+      });
+
+      if (existing?.photoId && existing.photoId !== photoId) {
+        // Ảnh cũ không còn dùng: dọn để không phình dữ liệu
+        try {
+          const { removePhoto } = await import('../state.js');
+          await removePhoto(existing.photoId);
+        } catch {
+          /* bỏ qua */
+        }
+      }
+
+      item.saved = true;
+      closeModal();
+      renderQueue();
+      toast(`Đã lưu SBD ${sbd}${graded ? ` · ${fmtNum(graded.score, 2)} điểm` : ''}`, 'ok');
+
+      const next = queue.find((i) => i.status === 'ready' && !i.saved);
+      if (next) setTimeout(() => openReview(next), 260);
+    },
+  });
+
+  footer.append(leftBtns, saveBtn);
+
+  refreshStudent();
+  updateScore();
+
+  openModal({
+    title: item.file ? 'Soát phiếu đã quét' : 'Nhập bài thủ công',
+    subtitle: item.file ? 'Kiểm tra SBD, mã đề và các câu bị cảnh báo rồi lưu.' : 'Nhập SBD và tô đáp án bằng tay.',
+    wide: true,
+    body,
+    footer,
+  });
+}
+
+function renderProgress() {
+  if (!progressHost) return;
+  progressHost.replaceChildren();
+  if (!queue.length) return;
+
+  const done = queue.filter((i) => i.status === 'ready' || i.status === 'error').length;
+  const saved = queue.filter((i) => i.saved).length;
+  const pct = Math.round((done / queue.length) * 100);
+
+  progressHost.append(
+    el(
+      'div',
+      { class: 'progress-row' },
+      el('div', { class: 'progress-text', text: `${done}/${queue.length} ảnh đã đọc · ${saved} bài đã lưu` }),
+      el('div', { class: 'progress-track' }, el('div', { class: 'progress-fill', style: { width: `${pct}%` } }))
+    )
+  );
+}
+
+function renderQueue() {
+  if (!queueHost) return;
+  queueHost.replaceChildren();
+  renderProgress();
+
+  if (!queue.length) return;
+
+  const list = el('ul', { class: 'queue-list' });
+  queue.forEach((item, index) => {
+    const row = el('li', { class: `queue-item status-${item.status}${item.saved ? ' saved' : ''}` });
+
+    const thumb = el('div', { class: 'queue-thumb' });
+    if (item.previewUrl) thumb.append(el('img', { src: item.previewUrl, alt: '' }));
+    else thumb.append(el('span', { html: icon('edit', 18) }));
+
+    const main = el('div', { class: 'queue-main' });
+    const title = el('div', { class: 'queue-title' });
+    if (item.status === 'pending') title.append(el('strong', { text: `Ảnh ${index + 1}` }), el('span', { class: 'muted', text: item.file?.name || '' }));
+    else if (item.status === 'busy') title.append(el('strong', { text: 'Đang đọc…' }));
+    else if (item.status === 'ready') {
+      const d = item.decoded;
+      title.append(el('strong', { text: d?.sbd ? `SBD ${d.sbd}` : 'Chưa đọc được SBD' }));
+      title.append(el('span', { class: 'muted', text: d?.code ? ` · mã ${d.code}` : '' }));
+      if (item.saved) title.append(el('span', { class: 'pill pill-teal', text: 'đã lưu' }));
+      else if (d?.flags?.length) title.append(el('span', { class: 'pill pill-amber', text: `${d.flags.length} cảnh báo` }));
+    } else if (item.status === 'error') {
+      title.append(el('strong', { class: 'danger-text', text: 'Không đọc được' }));
+      main.append(el('p', { class: 'error-text', text: item.error }));
+    }
+
+    main.prepend(title);
+    if (item.status === 'ready' && !item.saved) {
+      main.append(el('p', { class: 'muted small', text: 'Bấm “Soát” để kiểm tra và lưu.' }));
+    }
+
+    const actions = el('div', { class: 'queue-actions' });
+    if (item.status === 'ready') {
+      actions.append(
+        el('button', {
+          type: 'button',
+          class: `btn btn-sm${item.saved ? '' : ' btn-primary'}`,
+          text: item.saved ? 'Xem lại' : 'Soát',
+          onclick: () => openReview(item),
+        })
+      );
+    }
+    if (item.status === 'error') {
+      actions.append(
+        el('button', {
+          type: 'button',
+          class: 'btn btn-sm',
+          text: 'Thử lại',
+          onclick: () => {
+            item.status = 'pending';
+            item.error = '';
+            renderQueue();
+            processQueue();
+          },
+        })
+      );
+    }
+    actions.append(
+      el('button', {
+        type: 'button',
+        class: 'icon-btn icon-btn-danger',
+        html: icon('trash', 15),
+        'aria-label': 'Xoá ảnh khỏi hàng đợi',
+        onclick: () => {
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+          queue = queue.filter((x) => x !== item);
+          renderQueue();
+        },
+      })
+    );
+
+    row.append(thumb, main, actions);
+    list.append(row);
+  });
+
+  queueHost.append(list);
+}
+
+async function processQueue() {
+  if (busy) return;
+  const exam = examById(state.activeExamId);
+  if (!exam) return;
+  busy = true;
+  const snapshot = exam.id;
+
+  for (const item of queue) {
+    if (item.status !== 'pending') continue;
+    if (state.activeExamId !== snapshot) break;
+
+    item.status = 'busy';
+    renderQueue();
+    await nextFrame();
+
+    try {
+      const res = await decodeFile(item.file, exam);
+      Object.assign(item, res);
+      item.status = 'ready';
+    } catch (err) {
+      item.status = 'error';
+      item.error = err?.message || String(err);
+    }
+    renderQueue();
+    await nextFrame();
+  }
+
+  busy = false;
+  renderQueue();
+
+  const modalOpen = !!document.querySelector('.modal-overlay');
+  const next = queue.find((i) => i.status === 'ready' && !i.saved);
+  if (next && !modalOpen && state.activeExamId === snapshot) openReview(next);
+}
+
+async function addFiles(files) {
+  const exam = examById(state.activeExamId);
+  if (!exam) {
+    toast('Chọn kỳ thi trước khi thêm ảnh', 'warn');
+    return;
+  }
+  const list = [...(files || [])].filter(
+    (f) => (f.type && f.type.startsWith('image/')) || /\.(jpe?g|png|webp|bmp)$/i.test(f.name || '')
+  );
+  if (!list.length) {
+    toast('Không có ảnh hợp lệ (JPG, PNG, WebP)', 'warn');
+    return;
+  }
+  for (const file of list) queue.push({ id: uid('q'), file, status: 'pending', saved: false });
+  renderQueue();
+  processQueue();
+}
+
+export function renderScan(root, ctx) {
+  rootRef = root;
+  queueHost = null;
+  progressHost = null;
+
+  const exam = examById(state.activeExamId);
+
+  const head = el('div', { class: 'page-head' });
+  const select = el(
+    'select',
+    { class: 'select' },
+    el('option', { value: '', text: '— Chọn kỳ thi —', disabled: true }),
+    ...state.exams.map((e) => el('option', { value: e.id, text: e.name }))
+  );
+  select.value = exam?.id || '';
+
+  const actions = el('div', { class: 'btn-row' });
+  actions.append(
+    el('button', {
+      type: 'button',
+      class: 'btn btn-primary',
+      html: icon('scan', 18) + '<span>Tải ảnh lên</span>',
+      onclick: () => fileInput.click(),
+    }),
+    el('button', {
+      type: 'button',
+      class: 'btn',
+      html: icon('camera', 18) + '<span>Chụp ảnh</span>',
+      onclick: () => cameraInput.click(),
+    }),
+    el('button', {
+      type: 'button',
+      class: 'btn',
+      html: icon('edit', 18) + '<span>Nhập tay</span>',
+      onclick: () => {
+        if (!exam) {
+          toast('Chọn kỳ thi trước', 'warn');
+          return;
+        }
+        openReview({ id: uid('manual'), decoded: null, previewUrl: null, previewBlob: null });
+      },
+    })
+  );
+
+  head.append(el('div', {}, el('h1', { text: 'Quét phiếu' }), el('p', { class: 'page-sub', text: 'Chụp đủ 4 góc phiếu, nền sáng, không nghiêng quá 20°. Tải nhiều ảnh một lúc — máy đọc lần lượt.' })), actions);
+
+  const fileInput = el('input', { type: 'file', accept: 'image/*', multiple: true, style: { display: 'none' } });
+  const cameraInput = el('input', { type: 'file', accept: 'image/*', capture: 'environment', style: { display: 'none' } });
+  fileInput.addEventListener('change', () => {
+    addFiles(fileInput.files);
+    fileInput.value = '';
+  });
+  cameraInput.addEventListener('change', () => {
+    addFiles(cameraInput.files);
+    cameraInput.value = '';
+  });
+
+  const examCard = el('section', { class: 'card exam-picker' });
+  examCard.append(
+    el('div', { class: 'picker-row' }, el('span', { class: 'field-label', text: 'Kỳ thi đang chấm' }), select),
+    exam
+      ? el(
+          'div',
+          { class: 'chips' },
+          el('span', { class: 'chip', text: exam.sheetKind === '120q' ? 'Phiếu 120 câu' : 'Phiếu 3 phần' }),
+          el('span', { class: 'chip', text: `${exam.sections.part1.count + exam.sections.part2.count + exam.sections.part3.count} câu` }),
+          el('span', { class: 'chip', text: `${(exam.codes || []).length} mã đề` }),
+          Object.keys(exam.keys || {}).length ? null : el('span', { class: 'chip chip-warn', text: 'chưa có đáp án' })
+        )
+      : el('p', { class: 'muted', text: 'Chọn kỳ thi để bắt đầu. Chưa có kỳ thi? Vào mục Kỳ thi để tạo.' })
+  );
+
+  select.addEventListener('change', async () => {
+    const hasUnsaved = queue.some((i) => !i.saved);
+    if (hasUnsaved) {
+      const ok = await confirmDialog({
+        title: 'Đổi kỳ thi?',
+        message: 'Hàng đợi còn ảnh chưa lưu. Đổi kỳ thi sẽ xoá hàng đợi. Tiếp tục?',
+        okText: 'Đổi',
+        danger: true,
+      });
+      if (!ok) {
+        select.value = state.activeExamId || '';
+        return;
+      }
+    }
+    resetQueue();
+    await setActiveExam(select.value || null);
+    ctx.refresh();
+  });
+
+  root.append(head, fileInput, cameraInput, examCard);
+
+  if (!state.exams.length) {
+    const empty = el('section', { class: 'card' });
+    empty.append(
+      emptyState({
+        title: 'Chưa có kỳ thi để chấm',
+        message: 'Tạo kỳ thi và nhập đáp án trước, sau đó quay lại đây quét phiếu.',
+        action: el('button', { type: 'button', class: 'btn btn-primary', text: 'Tạo kỳ thi', onclick: () => ctx.openExamEditor?.() }),
+      })
+    );
+    root.append(empty);
+    return;
+  }
+
+  const dropzone = el('div', { class: 'dropzone' });
+  dropzone.append(
+    el('div', { class: 'drop-icon', html: icon('scan', 30) }),
+    el('strong', { text: 'Kéo ảnh vào đây, hoặc bấm để chọn' }),
+    el('span', { class: 'muted', text: 'JPG · PNG · WebP — chụp bằng điện thoại là đủ' })
+  );
+  dropzone.addEventListener('click', () => fileInput.click());
+  dropzone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    dropzone.classList.add('over');
+  });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('over'));
+  dropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropzone.classList.remove('over');
+    addFiles(e.dataTransfer?.files);
+  });
+
+  const queueCard = el('section', { class: 'card' });
+  progressHost = el('div', { class: 'progress' });
+  queueHost = el('div', { class: 'queue' });
+  const queueHead = el('div', { class: 'card-head' });
+  queueHead.append(
+    el('h2', { text: 'Hàng đợi' }),
+    el('button', {
+      type: 'button',
+      class: 'link-btn',
+      text: 'Xoá hàng đợi',
+      onclick: async () => {
+        if (!queue.length) return;
+        const ok = await confirmDialog({ title: 'Xoá hàng đợi', message: 'Xoá toàn bộ ảnh đang chờ và kết quả chưa lưu?', okText: 'Xoá', danger: true });
+        if (!ok) return;
+        resetQueue();
+        renderQueue();
+      },
+    })
+  );
+  queueCard.append(queueHead, progressHost, queueHost);
+
+  root.append(dropzone, queueCard);
+
+  renderQueue();
+  if (queue.some((i) => i.status === 'pending')) processQueue();
+
+  if (!queue.length) {
+    const tips = el('section', { class: 'card tips' });
+    tips.append(
+      el('h3', { text: 'Mẹo để đọc chính xác' }),
+      el(
+        'ul',
+        {},
+        el('li', { text: 'Đặt phiếu trên mặt bàn phẳng, ánh sáng đều, tránh bóng đổ lên 4 ô đen.' }),
+        el('li', { text: 'Chụp từ trên xuống, thấy rõ cả 4 ô đen ở bốn góc — đừng cắt góc.' }),
+        el('li', { text: 'Tô kín ô bằng bút chì đậm hoặc bút mực; tẩy sạch nếu đổi đáp án.' }),
+        el('li', { text: 'Ảnh nghiêng nhẹ vẫn đọc được; nghiêng quá 20° hoặc cong giấy dễ sai.' })
+      )
+    );
+    root.append(tips);
+  }
+}

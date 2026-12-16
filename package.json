@@ -1,0 +1,24 @@
+{
+  "name": "cham-phieu",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Chấm phiếu trắc nghiệm không cần đăng nhập: OMR thuần JavaScript, IndexedDB, sao lưu ZIP kèm ảnh phiếu.",
+  "keywords": [
+    "omr",
+    "cham-bai",
+    "trac-nghiem",
+    "giao-duc",
+    "viet-nam",
+    "offline-first"
+  ],
+  "scripts": {
+    "test": "node tests/run.mjs",
+    "serve": "node scripts/serve.mjs",
+    "serve:port": "node scripts/serve.mjs --port 5199"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}

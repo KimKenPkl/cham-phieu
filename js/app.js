@@ -1,0 +1,216 @@
+/**
+ * Chấm Phiếu — khung ứng dụng: nạp dữ liệu, điều hướng bằng hash, dựng vỏ.
+ * Không đăng nhập, không gọi mạng. Mọi thứ chạy trong trình duyệt.
+ */
+
+import { initState, state, subscribe, examById, setActiveExam } from './state.js';
+import { el, icon, toast } from './ui/common.js';
+
+import { renderDashboard } from './ui/dashboard.js';
+import { renderExams, openExamEditor } from './ui/exams.js';
+import { renderScan } from './ui/scan.js';
+import { renderResults } from './ui/results.js';
+import { renderStats } from './ui/stats.js';
+import { renderStudents } from './ui/students.js';
+import { renderBackup } from './ui/backup.js';
+
+const ROUTES = [
+  { id: 'dashboard', label: 'Tổng quan', icon: 'dashboard', render: renderDashboard },
+  { id: 'exams', label: 'Kỳ thi', icon: 'exam', render: renderExams },
+  { id: 'scan', label: 'Quét phiếu', icon: 'scan', render: renderScan },
+  { id: 'results', label: 'Kết quả', icon: 'results', render: renderResults },
+  { id: 'stats', label: 'Thống kê', icon: 'stats', render: renderStats },
+  { id: 'students', label: 'Học sinh', icon: 'students', render: renderStudents },
+  { id: 'backup', label: 'Sao lưu', icon: 'backup', render: renderBackup },
+];
+
+const ROUTE_MAP = new Map(ROUTES.map((r) => [r.id, r]));
+const DEFAULT_ROUTE = 'dashboard';
+
+let viewHost = null;
+let navHost = null;
+let currentRoute = null;
+let unsubscribe = null;
+
+function parseHash() {
+  const raw = String(location.hash || '').replace(/^#\/?/, '').split('?')[0].trim();
+  return ROUTE_MAP.has(raw) ? raw : DEFAULT_ROUTE;
+}
+
+function ctxFor(routeId) {
+  return {
+    go(name) {
+      if (!ROUTE_MAP.has(name)) return;
+      if (parseHash() === name) {
+        render(name, { force: true });
+      } else {
+        location.hash = `#/${name}`;
+      }
+    },
+    refresh() {
+      render(parseHash(), { force: true });
+    },
+    openExamEditor(examId = null) {
+      openExamEditor(examId, () => render(parseHash(), { force: true }));
+    },
+    route: routeId,
+  };
+}
+
+function render(routeId, { force = false } = {}) {
+  if (!viewHost) return;
+  const route = ROUTE_MAP.get(routeId) || ROUTE_MAP.get(DEFAULT_ROUTE);
+  if (!force && currentRoute === route.id) return;
+  currentRoute = route.id;
+
+  document.title = `${route.label} · Chấm Phiếu`;
+  for (const btn of navHost.querySelectorAll('[data-route]')) {
+    const on = btn.dataset.route === route.id;
+    btn.classList.toggle('active', on);
+    if (on) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  }
+
+  viewHost.replaceChildren();
+  const wrap = el('div', { class: 'view' });
+  viewHost.append(wrap);
+  try {
+    route.render(wrap, ctxFor(route.id));
+  } catch (err) {
+    console.error(err);
+    wrap.append(
+      el(
+        'section',
+        { class: 'card' },
+        el('h2', { text: 'Màn hình này gặp lỗi' }),
+        el('p', { class: 'muted', text: err?.message || String(err) }),
+        el('button', {
+          type: 'button',
+          class: 'btn btn-primary',
+          text: 'Tải lại ứng dụng',
+          onclick: () => location.reload(),
+        })
+      )
+    );
+  }
+  window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
+}
+
+function buildShell(root) {
+  const brand = el('a', { class: 'brand', href: '#/dashboard', 'aria-label': 'Chấm Phiếu — về tổng quan' });
+  brand.append(
+    el('span', { class: 'brand-mark', html: icon('scan', 20) }),
+    el('span', { class: 'brand-text' }, el('strong', { text: 'Chấm Phiếu' }), el('small', { text: 'OMR trên máy bạn' }))
+  );
+
+  navHost = el('nav', { class: 'nav', 'aria-label': 'Điều hướng chính' });
+  for (const r of ROUTES) {
+    navHost.append(
+      el(
+        'a',
+        {
+          class: 'nav-item',
+          href: `#/${r.id}`,
+          dataset: { route: r.id },
+          'aria-label': r.label,
+        },
+        el('span', { class: 'nav-icon', html: icon(r.icon, 19) }),
+        el('span', { class: 'nav-label', text: r.label })
+      )
+    );
+  }
+
+  const sidebar = el('aside', { class: 'sidebar' }, brand, navHost);
+  const foot = el('div', { class: 'sidebar-foot' });
+  const examChip = el('div', { class: 'active-exam', 'aria-live': 'polite' });
+  foot.append(examChip, el('p', { class: 'side-note', text: 'Không tài khoản · dữ liệu trong máy' }));
+  sidebar.append(foot);
+
+  const topbar = el('header', { class: 'topbar' });
+  const topBrand = el('a', { class: 'brand brand-mobile', href: '#/dashboard' }, el('span', { class: 'brand-mark', html: icon('scan', 18) }), el('strong', { text: 'Chấm Phiếu' }));
+  const topActions = el('div', { class: 'topbar-actions' });
+  topActions.append(
+    el('button', {
+      type: 'button',
+      class: 'icon-btn',
+      title: 'Tạo kỳ thi nhanh',
+      'aria-label': 'Tạo kỳ thi nhanh',
+      html: icon('plus', 19),
+      onclick: () => {
+        location.hash = '#/exams';
+        openExamEditor(null, () => render(parseHash(), { force: true }));
+      },
+    })
+  );
+  topbar.append(topBrand, topActions);
+
+  viewHost = el('main', { id: 'view', class: 'content', tabindex: '-1' });
+
+  const note = el('footer', { class: 'app-foot' });
+  note.append(
+    el('span', { text: 'Chấm Phiếu · mã nguồn mở MIT · không máy chủ, không theo dõi' }),
+    el('span', { class: 'app-foot-sep', text: '·' }),
+    el('a', { href: '#/backup', text: 'Sao lưu dữ liệu' })
+  );
+
+  root.append(el('div', { class: 'app' }, sidebar, el('div', { class: 'main' }, topbar, viewHost, note)));
+
+  function refreshExamChip() {
+    const exam = examById(state.activeExamId);
+    examChip.replaceChildren();
+    if (!exam) {
+      examChip.append(el('span', { class: 'muted small', text: 'Chưa chọn kỳ thi' }));
+      return;
+    }
+    examChip.append(el('span', { class: 'active-exam-label', text: 'Đang chấm' }), el('strong', { text: exam.name }));
+  }
+  refreshExamChip();
+  subscribe(refreshExamChip);
+}
+
+function boot() {
+  const root = document.getElementById('app');
+  if (!root) return;
+
+  root.replaceChildren(el('div', { class: 'boot' }, el('div', { class: 'boot-spinner' }), el('p', { text: 'Đang mở dữ liệu trên máy…' })));
+
+  initState()
+    .then(() => {
+      root.replaceChildren();
+      buildShell(root);
+      currentRoute = null;
+      render(parseHash(), { force: true });
+      if (!location.hash) location.replace('#/dashboard');
+
+      window.addEventListener('hashchange', () => render(parseHash()));
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') render(parseHash(), { force: true });
+      });
+    })
+    .catch((err) => {
+      console.error(err);
+      root.replaceChildren(
+        el(
+          'div',
+          { class: 'boot boot-error' },
+          el('h1', { text: 'Không mở được dữ liệu' }),
+          el('p', { text: 'Trình duyệt có thể đang chặn IndexedDB (chế độ riêng tư của một số trình duyệt). Hãy mở bằng cửa sổ thường.' }),
+          el('pre', { class: 'error-text', text: err?.message || String(err) }),
+          el('button', { type: 'button', class: 'btn btn-primary', text: 'Thử lại', onclick: () => location.reload() })
+        )
+      );
+    });
+
+  window.addEventListener('error', (e) => {
+    if (e?.error?.message) toast(`Lỗi: ${e.error.message}`, 'err', 5000);
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    const msg = e?.reason?.message || String(e?.reason || '');
+    if (msg) toast(`Lỗi: ${msg}`, 'err', 5000);
+  });
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+else boot();
+
+export { render, parseHash };
