@@ -5,7 +5,8 @@
  * (không bao giờ kẹt bản cũ), mất mạng mới dùng bản đã lưu.
  */
 
-const VERSION = 'cham-phieu-v3';
+const CACHE_PREFIX = `kim-grade:${new URL(self.registration.scope).pathname}:`;
+const VERSION = `${CACHE_PREFIX}v1`;
 const SHELL = [
   './',
   './index.html',
@@ -63,7 +64,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       const keys = await caches.keys();
-      await Promise.all(keys.filter((k) => k.startsWith('cham-phieu-v') && k !== VERSION).map((k) => caches.delete(k)));
+      await Promise.all(keys.filter((k) => k.startsWith(CACHE_PREFIX) && k !== VERSION).map((k) => caches.delete(k)));
       await self.clients.claim();
     })()
   );
