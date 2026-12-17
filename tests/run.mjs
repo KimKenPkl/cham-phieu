@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import { buildSheet, PAGE, MARKERS } from '../js/layout.js';
 import {
   answerMatches,
@@ -466,6 +467,99 @@ try {
   failures.push({ name: 'writeXlsx roundtrip', err });
   console.log('FAIL  writeXlsx roundtrip\n      ' + err.message);
 }
+
+const { validateBackupData } = await import('../js/backup.js');
+const { planRegrade } = await import('../js/state.js');
+
+test('Sao lưu: chấp nhận định danh cũ/mới, chặn dữ liệu hỏng trước khi ghi đè', () => {
+  const base = {
+    version: 1,
+    exams: [{ id: 'exam1' }],
+    students: [{ id: 'stu1' }],
+    results: [{ id: 'res1' }],
+    photos: [{ id: 'photo1', file: 'photos/photo1.jpg' }],
+    settings: {},
+  };
+  for (const app of ['cham-phieu', 'kim-grade']) {
+    assert.equal(validateBackupData({ ...base, app }, new Set(['photos/photo1.jpg'])).exams.length, 1);
+  }
+  assert.throws(() => validateBackupData({ ...base, app: 'kim-grade', results: [{ id: 'x' }, { id: 'x' }] }), /trùng/);
+  assert.throws(() => validateBackupData({ ...base, app: 'kim-grade', exams: [{}] }), /thiếu mã/);
+  assert.throws(() => validateBackupData({ ...base, app: 'kim-grade' }, new Set()), /thiếu tệp ảnh/);
+  assert.throws(() => validateBackupData({ ...base, app: 'ung-dung-khac' }), /ứng dụng khác/);
+});
+
+test('Chấm lại: sửa đáp án tính lại điểm và đếm bài thay đổi', () => {
+  const exam = {
+    id: 'regrade',
+    sections: cloneSections('3part'),
+    keys: { 101: { part1: ['B'], part2: ['ĐSĐS'], part3: ['2'] } },
+    tolerance: 0,
+  };
+  const results = [
+    { id: 'r1', code: '101', score: 0, max: 10, answers: { part1: ['B'], part2: [['Đ', 'S', 'Đ', 'S']], part3: ['2'] } },
+    { id: 'r2', code: '999', score: 5, max: 10, answers: { part1: ['A'] } },
+  ];
+  const planned = planRegrade(exam, results, '2026-12-16T00:00:00.000Z');
+  assert.equal(planned.changed, 1);
+  assert.equal(planned.updates.length, 1);
+  assert.equal(planned.updates[0].score, 1.5);
+  assert.equal(planned.updates[0].updatedAt, '2026-12-16T00:00:00.000Z');
+});
+
+async function testAsync(name, fn) {
+  try {
+    await fn();
+    passed += 1;
+    console.log('ok    ' + name);
+  } catch (err) {
+    failures.push({ name, err });
+    console.log('FAIL  ' + name + '\n      ' + err.message);
+  }
+}
+
+await testAsync('Đọc tệp XLSX thật rồi nhập đáp án bảng dọc', async () => {
+  const esc = (v) => String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+  const cell = (ref, value) => `<c r="${ref}" t="inlineStr"><is><t>${esc(value)}</t></is></c>`;
+  const answers = [...Array(18).fill('A'), ...Array(4).fill('ĐSĐS'), ...Array(6).fill('1,5')];
+  const rows = [
+    `<row r="1">${cell('A1', 'Câu\\Mã đề')}${cell('B1', '0101')}</row>`,
+    ...answers.map((v, i) => `<row r="${i + 2}">${cell(`A${i + 2}`, i + 1)}${cell(`B${i + 2}`, v)}</row>`),
+  ].join('');
+  const enc = new TextEncoder();
+  const xlsx = zipStore([
+    { name: '[Content_Types].xml', data: enc.encode('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>') },
+    { name: 'xl/workbook.xml', data: enc.encode('<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Dap an" sheetId="1" r:id="rId1"/></sheets></workbook>') },
+    { name: 'xl/_rels/workbook.xml.rels', data: enc.encode('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>') },
+    { name: 'xl/worksheets/sheet1.xml', data: enc.encode(`<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows}</sheetData></worksheet>`) },
+  ]);
+  const sheets = await readXlsx(xlsx);
+  const imported = importAnswerKeys(sheets, cloneSections('3part'));
+  assert.deepEqual(imported.codes, ['0101']);
+  assert.equal(imported.keys['0101'].part2[3], 'ĐSĐS');
+  assert.equal(imported.keys['0101'].part3[5], '1,5');
+});
+
+test('PWA: manifest, service worker và phiên bản đồng bộ', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const manifest = JSON.parse(readFileSync(new URL('../manifest.webmanifest', import.meta.url), 'utf8'));
+  const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  const backupUi = readFileSync(new URL('../js/ui/backup.js', import.meta.url), 'utf8');
+  const androidManifest = readFileSync(new URL('../android/AndroidManifest.xml', import.meta.url), 'utf8');
+  assert.equal(pkg.name, 'kim-grade');
+  assert.equal(manifest.name, 'KIM Grade');
+  assert.ok(backupUi.includes(`const VERSION = '${pkg.version}'`));
+  assert.ok(androidManifest.includes(`android:versionName="${pkg.version.split('.').slice(0, 2).join('.')}"`));
+  assert.ok(androidManifest.includes('package="vn.champhieu.app"'), 'giữ package Android để nâng cấp tại chỗ');
+  for (const icon of manifest.icons) {
+    assert.ok(existsSync(new URL('../' + icon.src.replace('./', ''), import.meta.url)), icon.src);
+  }
+  const shell = [...sw.matchAll(/'\.\/([^']+)'/g)].map((m) => m[1]).filter(Boolean);
+  assert.ok(shell.includes('js/xlsx.js') && shell.includes('js/key-import.js') && shell.includes('js/ui/live-camera.js'));
+  for (const file of shell) {
+    assert.ok(existsSync(new URL('../' + file, import.meta.url)), `service worker thiếu tệp ${file}`);
+  }
+});
 
 // ---------------------------------------------------------------- summary
 

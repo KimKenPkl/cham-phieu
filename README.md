@@ -2,7 +2,7 @@
 
 `copyright@kimkenpkl`
 
-**[Tải KIM Grade cho Android (.apk)](https://github.com/KimKenPkl/cham-phieu/releases/download/v1.1.0/kim-grade-1.1.apk)** — Android 8.0 trở lên. Có thể dùng web nếu không muốn cài.
+**[Tải KIM Grade cho Android (.apk)](https://github.com/KimKenPkl/cham-phieu/releases/download/v1.1.0/kim-grade-1.1.apk)** — Android 8.0 trở lên. Có thể dùng web nếu không muốn cài. Tệp APK 1.1 hiện được lưu ở release của repo cũ `cham-phieu`; mã nguồn và bản web chính thức nằm ở repo `kim-grade` này.
 
 **[Mở KIM Grade](https://kimkenpkl.github.io/kim-grade/)** → **Kiểm tra** → **Tạo bài mới** (dấu +) → chọn loại phiếu và nhập Excel SmartTest / YoungMix (`.xlsx`) hoặc nhập đáp án bằng tay → lưu đáp án → **Chấm bài** → **Bảng điểm** để tải Excel/CSV hoặc xem tổng hợp.
 
@@ -20,7 +20,7 @@ In phiếu A4 → chụp ảnh bằng điện thoại → bộ đọc tìm 4 ô 
 
 Tôi dùng thử một công cụ chấm phiếu phổ biến (ChamPro) và ghi lại 7 điểm yếu ảnh hưởng trực tiếp tới công việc của giáo viên. Bản này giữ lại phần tốt (đúng cấu trúc đề 3 phần của Bộ GD&ĐT, nhận nhiều mã đề, chấm được đáp án đồng nghĩa) và xử lý từng điểm yếu.
 
-| Điểm yếu quan sát được | Cách Chấm Phiếu xử lý |
+| Điểm yếu quan sát được | Cách KIM Grade xử lý |
 | --- | --- |
 | Dữ liệu nằm trong `localStorage` dạng JSON thuần: xoá cache là mất, dữ liệu lớn thì chậm, ai mở máy cũng đọc được | **IndexedDB**, mỗi bản ghi một object; ảnh phiếu lưu dạng Blob trong store riêng, không nhồi vào JSON |
 | Đồng bộ qua một worker `*-staging` — hạ tầng thử nghiệm, tài khoản trả phí vẫn báo "chưa được mở đồng bộ" | **Không có đồng bộ**. Không có gì để hỏng. Sao lưu bằng **một tệp ZIP** (`data.json` + `manifest.json` có SHA-256 + `photos/*.jpg`), khôi phục được trên máy khác |
@@ -40,7 +40,7 @@ Thêm ba thứ bản gốc chưa có:
 
 Thông tin về sản phẩm khác lấy từ trang công khai của họ (12/2026), có thể đã thay đổi.
 
-| | **Chấm Phiếu** | ChamPro | chamthi.com / chamnhanh.net | ZipGrade | Gradescope |
+| | **KIM Grade** | ChamPro | chamthi.com / chamnhanh.net | ZipGrade | Gradescope |
 | --- | --- | --- | --- | --- | --- |
 | Tài khoản | Không | Có | Có | Có | Có |
 | Dữ liệu lưu ở | Máy bạn (IndexedDB) | Máy + sync (staging) | Máy chủ nhà cung cấp | Máy + cloud tài khoản | Cloud |
@@ -52,7 +52,7 @@ Thông tin về sản phẩm khác lấy từ trang công khai của họ (12/20
 | Xuất bảng điểm | CSV | Có | Có | CSV | CSV |
 | Phù hợp nhất | Lớp học, chấm nhanh, không muốn phụ thuộc dịch vụ | Lớp học | Trường/lớp có tài khoản | Lớp học quốc tế | Đại học, bài tự luận nộp scan |
 
-Điểm mạnh thật của đối thủ, nói cho công bằng: ZipGrade có app di động mượt và kho phiếu in sẵn; chamthi.com/chamnhanh.net có hệ sinh thái trộn đề, tạo đề, chấm thi và hỗ trợ tiếng Việt; Gradescope chấm cả bài tự luận viết tay và rubric rất tốt. Chấm Phiếu chỉ làm đúng một việc: phiếu trắc nghiệm A4, tại chỗ, không tài khoản.
+Điểm mạnh thật của đối thủ, nói cho công bằng: ZipGrade có app di động mượt và kho phiếu in sẵn; chamthi.com/chamnhanh.net có hệ sinh thái trộn đề, tạo đề, chấm thi và hỗ trợ tiếng Việt; Gradescope chấm cả bài tự luận viết tay và rubric rất tốt. KIM Grade chỉ làm đúng một việc: phiếu trắc nghiệm A4, tại chỗ, không tài khoản.
 
 ## 3. Dùng trong 5 bước
 
@@ -115,10 +115,10 @@ Giới hạn đã biết: không đồng bộ nhiều máy; không đọc chữ 
 ## 7. Chạy local
 
 ```bash
-git clone https://github.com/KimKenPkl/cham-phieu.git
-cd cham-phieu
+git clone https://github.com/KimKenPkl/kim-grade.git
+cd kim-grade
 npm run serve          # http://127.0.0.1:5173
-npm test               # 22 test layout / chấm điểm / OMR / ZIP / XLSX / nhập DSHS
+npm test               # 26 test layout / chấm điểm / OMR / Excel / sao lưu / ZIP / nhập DSHS
 ```
 
 Không cần `npm install` — không có dependency.
@@ -143,9 +143,10 @@ js/xlsx.js            đọc/ghi Excel .xlsx thuần JS (không SheetJS)
 js/zip.js             ZIP store + giải nén thuần JS
 js/csv.js             CSV RFC 4180 kèm BOM cho Excel
 js/backup.js          xuất/khôi phục ZIP có SHA-256
-js/ui/*.js            từng màn hình
+js/raster.js          dựng ảnh phiếu tổng hợp cho test OMR
+js/ui/*.js            từng màn hình (gồm live-camera.js)
 assets/               phiếu gốc Bộ GDĐT 2025 (PDF + ảnh xem trước)
-tests/run.mjs         22 test không cần trình duyệt
+tests/run.mjs         26 test không cần trình duyệt
 tests/exam-flow.py    Playwright: tạo bài, nhập đáp án, quét ảnh
 tests/limited-flow.py Playwright: luồng chấm tập trung (Limited)
 scripts/serve.mjs     máy chủ tĩnh để chạy thử

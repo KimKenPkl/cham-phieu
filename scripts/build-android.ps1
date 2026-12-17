@@ -130,7 +130,7 @@ try {
   & (Join-Path $bt 'zipalign.exe') -f 4 $unsigned $aligned
   Check-Native 'zipalign'
 
-  # Khóa ký nằm ngoài repo, dùng riêng cho Chấm Phiếu.
+  # Khóa ký nằm ngoài repo. Tên tệp cũ được giữ để APK mới ký cùng khóa, nâng cấp tại chỗ và giữ dữ liệu.
   $key = Join-Path $ToolsRoot 'cham-phieu-trial.p12'
   if (-not (Test-Path $key)) {
     Write-Host "== Tạo khóa ký thử (ngoài repo) ==" -ForegroundColor Yellow

@@ -1,5 +1,5 @@
 /**
- * Chấm Phiếu — khung ứng dụng: nạp dữ liệu, điều hướng bằng hash, dựng vỏ.
+ * KIM Grade — khung ứng dụng: nạp dữ liệu, điều hướng bằng hash, dựng vỏ.
  * Không đăng nhập, không gọi mạng. Mọi thứ chạy trong trình duyệt.
  */
 

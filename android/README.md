@@ -4,7 +4,7 @@ Vỏ Android (WebView thuần Java, **không Gradle, không AndroidX**) bọc đ
 trong repo. Ứng dụng chạy hoàn toàn tại máy: HTML/CSS/JS nằm trong APK, không có
 yêu cầu mạng nào ra ngoài.
 
-- **Gói:** `vn.champhieu.app`
+- **Gói:** `vn.champhieu.app` — định danh cũ được giữ cố ý để cài đè bản trước, không mất dữ liệu; tên hiển thị vẫn là KIM Grade.
 - **Tên hiển thị:** KIM Grade
 - **minSdk 26** (Android 8) · **targetSdk 35**
 - **Quyền duy nhất:** `android.permission.CAMERA` — chỉ xin khi mở camera ở màn
@@ -46,7 +46,7 @@ scripts/build-android.ps1 đóng gói: web + assets -> aapt -> javac -> d8 -> zi
 pwsh -File scripts/build-android.ps1
 ```
 
-Kết quả mặc định: `%USERPROFILE%\Downloads\cham-phieu-android\kim-grade-1.1.apk`
+Kết quả mặc định: `%USERPROFILE%\Downloads\cham-phieu-android\kim-grade-1.1.apk` (thư mục ra và tên khóa ký giữ tên cũ để dùng lại đúng khóa đã ký bản 1.1).
 (kèm `…​.sha256`). Không ghi gì vào repo, không commit, không đẩy lên đâu cả.
 
 Tuỳ chọn:

@@ -1,5 +1,5 @@
 /*
- * Cầu nối native cho bản Android của KIM Chấm Phiếu.
+ * Cầu nối native cho bản Android của KIM Grade.
  *
  * WebView không tải được <a download> cho blob:/data: nên tệp do app tạo
  * (CSV điểm, ZIP sao lưu) và lệnh in được chuyển sang lớp Java:
@@ -40,7 +40,7 @@
       return;
     }
     window.CPNative.begin(
-      name || 'kim-cham-phieu-export',
+      name || 'kim-grade-export',
       blob.type || 'application/octet-stream',
       bytes.length
     );
@@ -60,7 +60,7 @@
       const response = await fetch(url.href);
       if (!response.ok) throw new Error('Không đọc được tệp đã tạo.');
       const blob = await response.blob();
-      await saveBlob(blob, anchor.getAttribute('download') || 'kim-cham-phieu-export');
+      await saveBlob(blob, anchor.getAttribute('download') || 'kim-grade-export');
     } catch (e) {
       notify('Không xuất được tệp: ' + (e && e.message ? e.message : e));
     }

@@ -1,4 +1,4 @@
-/* Chấm Phiếu — service worker.
+/* KIM Grade — service worker.
  *
  * Mục đích: đủ điều kiện "Cài đặt ứng dụng" trên Android và mở được khi mất mạng.
  * Chiến lược: network-first cho mọi GET cùng nguồn — có mạng thì luôn lấy bản mới
