@@ -71,7 +71,7 @@ export function downscale(imageData, maxWidth) {
  *  - Ảnh gần như không thu nhỏ (1 điểm nguồn/ô) đi đường tắt, không vào vòng trung bình.
  *  - Ghi thẳng Uint8Array: ít bộ nhớ hơn Float32Array 4 lần, đủ chính xác để ngưỡng hoá.
  */
-export function downscaleGray(imageData, maxWidth) {
+export function downscaleGray(imageData, maxWidth, suppressPrintColor = false) {
   const { width: w, height: h, data } = imageData;
   const scale = w > maxWidth ? maxWidth / w : 1;
   const nw = Math.max(1, Math.round(w * scale));
@@ -101,7 +101,8 @@ export function downscaleGray(imageData, maxWidth) {
         const row = yy * w;
         for (let xx = x0; xx < x1; xx += sx) {
           const i = (row + xx) * 4;
-          sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          sum += suppressPrintColor ? Math.max(data[i], data[i + 1], data[i + 2]) :
+            0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
           n += 1;
         }
       }
@@ -352,8 +353,9 @@ export function bubbleScore(gray, w, h, H, bubble) {
   const by = (H[4] * den - ny * H[7]) / d2;
 
   const sample = (dx, dy) => {
-    const x = (cx + ax * dx + ay * dy) | 0;
-    const y = (cy + bx * dx + by * dy) | 0;
+    const scale = bubble.sampleScale ?? 1;
+    const x = (cx + scale * (ax * dx + ay * dy)) | 0;
+    const y = (cy + scale * (bx * dx + by * dy)) | 0;
     if (x < 0 || y < 0 || x >= w || y >= h) return 255;
     return gray[y * w + x];
   };
@@ -506,7 +508,7 @@ function findMarkersFast(bin, w, h, marks, sum) {
  */
 export function decodeSheet(imageData, sheet, opts = {}) {
   const maxWidth = opts.maxWidth ?? 1100;
-  const { width: w, height: h, gray } = downscaleGray(imageData, maxWidth);
+  const { width: w, height: h, gray } = downscaleGray(imageData, maxWidth, sheet.suppressPrintColor);
   const threshold = otsu(gray);
 
   const bin = new Uint8Array(w * h);
@@ -569,15 +571,20 @@ export function decodeSheet(imageData, sheet, opts = {}) {
     const second = list[1];
     let char = '';
     let state = 'blank';
+    // The official monochrome form prints tiny digits inside identifier
+    // bubbles. They can darken the center, but not as much as a filled oval.
+    const printedDigit = sheet.kind === 'bgd-2025' && /^(sbd|code)\|/.test(key);
+    const markedAt = printedDigit ? Math.max(75, fillThreshold) : fillThreshold;
+    const faintAt = printedDigit ? Math.max(62, faintThreshold) : faintThreshold;
 
-    if (top.score >= fillThreshold) {
+    if (top.score >= markedAt) {
       char = top.char;
       state = 'marked';
-      if (second && second.score >= fillThreshold * 0.9 && second.score >= top.score * 0.75) {
+      if (second && second.score >= markedAt * 0.9 && second.score >= top.score * 0.75) {
         state = 'ambiguous';
         flags.push({ key, type: 'double', chosen: top.char, other: second.char });
       }
-    } else if (top.score >= faintThreshold) {
+    } else if (top.score >= faintAt) {
       char = top.char;
       state = 'faint';
       flags.push({ key, type: 'faint', chosen: top.char, score: Math.round(top.score) });

@@ -1,11 +1,21 @@
-import { el, icon, openModal, closeModal, confirmDialog, toast, emptyState, field, fmtNum, fmtDate } from './common.js';
+import { el, icon, openModal, closeModal, toast, emptyState, field, fmtDate } from './common.js';
 import { state, saveExam, deleteExam, setActiveExam, resultsFor, examById } from '../state.js';
-import { cloneSections } from '../grader.js';
-import { buildSheet, sheetBadge } from '../layout.js';
-import { importAnswerKeys } from '../key-import.js';
-import { readXlsx } from '../xlsx.js';
+import { cloneSections, subjectOfCode } from '../grader.js';
+import { BGD_2025_CAPACITY, BGD_2025_PDF, SHEET_KINDS, sheetBadge } from '../layout.js';
+import { importAnswerKeys, importCentralKeys, CENTRAL_PART_RANGES } from '../key-import.js';
+import { readXlsx, writeXlsx } from '../xlsx.js';
 import { printSheets } from '../render-svg.js';
-import { toCSV, parseCSV, downloadText, safeName } from '../csv.js';
+import { toCSV, parseCSV, downloadText, downloadBlob, safeName } from '../csv.js';
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const normHead = (v) =>
+  String(v ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/\s+/g, '');
+const lastFilled = (arr) => {
+  const list = arr || [];
+  let last = 0;
+  for (let i = 0; i < list.length; i += 1) if (String(list[i] ?? '').trim()) last = i + 1;
+  return last;
+};
 
 const norm = (s) =>
   String(s || '')
@@ -36,7 +46,7 @@ const normPart1 = (v) =>
 const normPart2 = (v) =>
   String(v || '')
     .toUpperCase()
-    .replace(/[^ĐS*]/g, '')
+    .replace(/[^ĐS*-]/g, '')
     .slice(0, 4);
 
 function parseCodes(text) {
@@ -44,17 +54,31 @@ function parseCodes(text) {
   return String(text || '')
     .split(/[,;\s]+/)
     .map((s) => s.trim())
-    .filter((s) => s && !seen.has(s) && seen.add(s))
-    .slice(0, 20);
+    .filter((s) => s && !seen.has(s) && seen.add(s));
 }
 
-function parseKeyPaste(text, sections, mode) {
+function parseKeyPaste(text, sections, mode, central = false) {
   const out = emptyKey(sections);
   let count = 0;
+  const p1 = sections.part1.count;
+  const p2 = sections.part2.count;
+  const p3 = sections.part3.count;
+  const R = CENTRAL_PART_RANGES;
   const assign = (num, val) => {
-    const p1 = sections.part1.count;
-    const p2 = sections.part2.count;
-    const p3 = sections.part3.count;
+    if (central) {
+      // Chấm tập trung: vị trí câu cố định như bảng “Câu\Mã đề” (1–40, 41–48, 49–56).
+      let part = null;
+      let idx = -1;
+      let normFn = null;
+      if (num >= R.part1[0] && num <= R.part1[1]) { part = 'part1'; idx = num - R.part1[0]; normFn = normPart1; }
+      else if (num >= R.part2[0] && num <= R.part2[1]) { part = 'part2'; idx = num - R.part2[0]; normFn = normPart2; }
+      else if (num >= R.part3[0] && num <= R.part3[1]) { part = 'part3'; idx = num - R.part3[0]; normFn = (v) => String(v).trim(); }
+      if (!part || idx < 0 || idx >= sections[part].count) return false;
+      const v = normFn(val);
+      if (!v) return false;
+      out[part][idx] = v;
+      return true;
+    }
     if (num >= 1 && num <= p1) {
       const v = normPart1(val);
       if (!v) return false;
@@ -75,6 +99,7 @@ function parseKeyPaste(text, sections, mode) {
     }
     return false;
   };
+  const maxQ = central ? R.part3[1] : p1 + p2 + p3;
 
   if (mode === 'sequential') {
     const tokens = String(text || '')
@@ -85,7 +110,7 @@ function parseKeyPaste(text, sections, mode) {
     for (const token of tokens) {
       if (assign(num, token)) count += 1;
       num += 1;
-      if (num > sections.part1.count + sections.part2.count + sections.part3.count) break;
+      if (num > maxQ) break;
     }
     return { key: out, count };
   }
@@ -103,42 +128,58 @@ function parseKeyPaste(text, sections, mode) {
   return { key: out, count };
 }
 
-function openPasteDialog(sections, onApply) {
+function openPasteDialog(sections, onApply, central = false) {
   const textarea = el('textarea', {
     class: 'textarea',
     rows: 8,
-    placeholder: 'Mỗi dòng: số câu + đáp án\n1 A\n2 C\n19 ĐSĐS\n23 1,5',
+    placeholder: central
+      ? 'Mỗi dòng: số câu + đáp án (vị trí câu như bảng Câu\\Mã đề)\n1 A\n2 C\n41 ĐSĐS\n49 1,5'
+      : 'Mỗi dòng: số câu + đáp án\n1 A\n2 C\n19 ĐSĐS\n23 1,5',
     spellcheck: 'false',
   });
 
   const mode = el('select', {}, el('option', { value: 'numbered', text: 'Có số câu (khuyến nghị)' }), el('option', { value: 'sequential', text: 'Theo thứ tự, không số' }));
+  const error = el('p', { role: 'alert', class: 'kg-form-error' });
 
   const body = el('div', { class: 'form-grid' });
-  body.append(field('Cách dán', mode, 'Chọn “Theo thứ tự” nếu bạn dán lần lượt đáp án từ câu 1.'), field('Nội dung', textarea));
+  body.append(field('Cách dán', mode, central ? 'Phần I: câu 1–40, Phần II: câu 41–48, Phần III: câu 49–56.' : 'Chọn “Theo thứ tự” nếu bạn dán lần lượt đáp án từ câu 1.'), field('Nội dung', textarea), error);
 
   const footer = el('div', { class: 'btn-row' });
   footer.append(
-    el('button', { type: 'button', class: 'btn', text: 'Huỷ', onclick: () => closeModal() }),
+    el('button', { type: 'button', class: 'btn', text: 'Huỷ', onclick: () => dialog.close() }),
     el('button', {
       type: 'button',
       class: 'btn btn-primary',
       text: 'Điền vào mã đang chọn',
       onclick: () => {
-        const { key, count } = parseKeyPaste(textarea.value, sections, mode.value);
+        const { key, count } = parseKeyPaste(textarea.value, sections, mode.value, central);
         if (!count) {
-          toast('Không nhận ra đáp án nào. Kiểm tra lại định dạng.', 'warn');
+          error.textContent = 'Không nhận ra đáp án nào. Kiểm tra lại định dạng.';
           return;
         }
         onApply(key, count);
-        closeModal();
+        dialog.close();
       },
     })
   );
 
-  openModal({ title: 'Dán nhanh đáp án', subtitle: 'Phần I: A–D (cho phép A|C). Phần II: 4 ký tự Đ/S/*. Phần III: số tự do.', body, footer });
+  const title = el('h2', { id: 'kg-paste-title', text: 'Dán nhanh đáp án' });
+  const dialog = el('dialog', { class: 'kg-create', 'aria-labelledby': title.id },
+    el('header', { class: 'kg-dialog-head' }, title),
+    el('div', { class: 'kg-dialog-body' }, body),
+    el('footer', { class: 'kg-dialog-foot' }, footer));
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.getElementById('modal-root').append(dialog);
+  dialog.showModal();
 }
 
 function openPrintDialog(exam) {
+  if (exam.sheetKind === 'bgd-2025') {
+    openModal({ title: 'In phiếu gốc Bộ GDĐT 2025', body: el('div', { class: 'form-grid' },
+      el('p', { text: 'Mở PDF gốc rồi in khổ A4 ở kích thước thực (100%). Trang 1 là mặt phiếu, trang 2 là hướng dẫn. Chỉ tô các câu có trong đề.' }),
+      originalSheetLink()) });
+    return;
+  }
   const copies = el('input', { type: 'number', min: 1, max: 300, value: state.settings.defaultCopies || 40 });
   const code = el('select', {}, el('option', { value: '', text: 'Không in mã đề' }), ...(exam.codes || []).map((c) => el('option', { value: c, text: `Mã ${c}` })));
 
@@ -146,7 +187,7 @@ function openPrintDialog(exam) {
   body.append(
     field('Số bản in', copies),
     field('Mã đề in trên đầu phiếu', code),
-    el('p', { class: 'hint-box', text: 'In đúng 100% (không “Fit to page”). Giấy A4 dọc. 4 ô đen ở góc là mốc để bộ đọc căn chỉnh.' })
+    el('p', { class: 'hint-box', text: 'In đúng 100% trên giấy A4 dọc. Mẫu in giữ nguyên; nếu tắt phần nào, không tô phần đó. Tổng điểm lấy từ cài đặt của bài.' })
   );
 
   const footer = el('div', { class: 'btn-row' });
@@ -178,25 +219,181 @@ function openPrintDialog(exam) {
   openModal({ title: 'In phiếu trả lời', subtitle: `${exam.name} · ${sheetBadge(exam.sheetKind)}`, body, footer });
 }
 
-export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3part') {
+const SHEETS = Object.fromEntries(Object.entries(SHEET_KINDS).map(([kind, meta]) => [kind, meta.label]));
+const originalSheetLink = () => el('a', {
+  class: 'kg-reference', href: BGD_2025_PDF, target: '_blank', rel: 'noopener noreferrer',
+  text: 'Mở PDF phiếu gốc Bộ GDĐT ↗',
+});
+const tnmakerSheets = () => el('a', {
+  class: 'kg-reference', href: 'https://tnmaker.net/phieu-tltn-2025-bgd/',
+  target: '_blank', rel: 'noopener noreferrer', text: 'Xem mẫu phiếu BGD 2025 trên TNMaker ↗',
+});
+
+export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = 'bgd-2025') {
+  if (examId) return openAnswerEditor(examId, onSaved);
+
+  const name = el('input', { required: true, maxlength: 120, placeholder: 'Tên bài', autocomplete: 'off', autofocus: true });
+  const kind = el('select', {}, ...Object.entries(SHEETS).map(([value, text]) => el('option', { value, text })));
+  kind.value = sheetKind;
+  let prevKind = sheetKind;
+  const className = el('input', { list: 'kg-exam-classes', placeholder: 'Trống', maxlength: 60, autocomplete: 'off' });
+  const classes = [...new Set(state.students.map((s) => s.className).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'vi'));
+  const classList = el('datalist', { id: 'kg-exam-classes' }, ...classes.map((value) => el('option', { value, text: value })));
+  const central = el('input', { type: 'checkbox', role: 'switch', 'aria-label': 'Chấm tập trung (Limited)' });
+  const centralRow = el('label', { class: 'kg-central' },
+    el('span', {},
+      el('strong', { text: 'Chấm tập trung (Limited)' }),
+      el('small', { text: 'Nhiều môn, nhiều mã đề; chỉ chọn điểm mỗi câu mỗi phần. Số câu lấy theo từng mã khi nhập Excel.' })),
+    central);
+  const parts = el('div');
+  const error = el('p', { class: 'kg-form-error', role: 'alert' });
+  const title = el('h2', { id: 'kg-create-title', text: 'Tạo bài mới' });
+  const cancel = el('button', { type: 'button', class: 'btn', text: 'Hủy', onclick: () => dialog.close() });
+  const submit = el('button', { type: 'submit', class: 'btn kg-primary', text: 'Tạo' });
+  const row = (label, input) => el('label', { class: 'kg-field' }, el('span', { text: label }), input);
+  const form = el('form', { 'aria-labelledby': title.id },
+    el('header', { class: 'kg-dialog-head' }, title),
+    el('div', { class: 'kg-dialog-body' }, row('Tên bài', name), row('Loại phiếu', kind), centralRow,
+      el('p', { class: 'kg-reference-note' }, originalSheetLink(), ' · ', tnmakerSheets()),
+      row('Lớp', className), classList, parts, error),
+    el('footer', { class: 'kg-dialog-foot' }, cancel, submit)
+  );
+  const dialog = el('dialog', { class: 'kg-create', 'aria-labelledby': title.id }, form);
+  let controls;
+  const numeric = (value, extra = {}) => el('input', { type: 'number', required: true, min: 0, step: 'any', value, ...extra });
+  function showParts() {
+    const isCentral = central.checked;
+    parts.replaceChildren();
+    if (isCentral) {
+      kind.value = 'bgd-2025';
+      kind.disabled = true;
+      const defaults = cloneSections('bgd-2025');
+      controls = ['part1', 'part2', 'part3'].map((part) => {
+        const s = defaults[part];
+        const heading = `Phần ${PART_LABEL[part]}`;
+        const scores = part === 'part2' ? s.points.map((n) => numeric(n)) : [numeric(s.pointsEach)];
+        const fields = el('fieldset', {}, el('legend', { class: 'kg-sr', text: heading }),
+          ...scores.map((input, i) => row(part === 'part2' ? `Đúng ${i + 1} ý` : 'Điểm mỗi câu', input)));
+        parts.append(el('section', { class: 'kg-part' },
+          el('div', { class: 'kg-part-head' }, el('h3', { text: heading }),
+            el('span', { class: 'muted small', text: `tối đa ${BGD_2025_CAPACITY[part]} câu` })), fields));
+        return { part, enabled: { checked: true }, scores, count: null };
+      });
+      error.textContent = '';
+      return;
+    }
+    kind.disabled = false;
+    const defaults = cloneSections(kind.value);
+    controls = Object.entries(defaults).filter(([, s]) => s.count).map(([part, s]) => {
+      const heading = `Phần ${PART_LABEL[part]}`;
+      const enabled = el('input', { type: 'checkbox', role: 'switch', checked: true, 'aria-label': `Dùng ${heading}` });
+      const limit = kind.value === 'bgd-2025' ? BGD_2025_CAPACITY[part] : null;
+      const count = limit ? numeric(s.count, { min: 1, max: limit, step: 1 }) : el('output', { text: s.count });
+      const scores = part === 'part2' ? s.points.map((n) => numeric(n)) : [numeric(Number((s.count * s.pointsEach).toFixed(6)))];
+      const fields = el('fieldset', {}, el('legend', { class: 'kg-sr', text: heading }), row('Số câu', count),
+        ...scores.map((input, i) => row(part === 'part2' ? `Đúng ${i + 1} ý` : 'Tổng điểm', input)));
+      enabled.addEventListener('change', () => { fields.hidden = fields.disabled = !enabled.checked; });
+      parts.append(el('section', { class: 'kg-part' },
+        el('div', { class: 'kg-part-head' }, el('h3', { text: heading }), enabled), fields));
+      return { part, enabled, scores, count: limit ? count : null };
+    });
+    error.textContent = '';
+  }
+  central.addEventListener('change', () => {
+    if (central.checked) {
+      prevKind = kind.value;
+      kind.value = 'bgd-2025';
+    } else {
+      kind.value = prevKind;
+    }
+    showParts();
+  });
+  kind.addEventListener('change', () => {
+    if (!central.checked) prevKind = kind.value;
+    showParts();
+  });
+  form.addEventListener('input', () => { error.textContent = ''; });
+  name.addEventListener('input', () => name.setCustomValidity(''));
+  showParts();
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!name.value.trim()) {
+      name.setCustomValidity('Nhập tên bài.');
+      name.reportValidity();
+      return;
+    }
+    const isCentral = central.checked;
+    if (!isCentral && !controls.some(({ enabled }) => enabled.checked)) {
+      error.textContent = 'Bật ít nhất một phần.';
+      return;
+    }
+    const sections = cloneSections(isCentral ? 'bgd-2025' : kind.value);
+    if (isCentral) {
+      for (const part of ['part1', 'part2', 'part3']) sections[part].count = BGD_2025_CAPACITY[part];
+    }
+    for (const { part, enabled, scores, count } of controls) {
+      const s = sections[part];
+      if (isCentral) {
+        if (part === 'part2') {
+          s.points = scores.map((input) => input.valueAsNumber);
+          if (s.points.some((p, i) => i > 0 && p < s.points[i - 1])) {
+            error.textContent = 'Điểm Phần II không được giảm khi số ý đúng tăng.';
+            return;
+          }
+        } else {
+          s.pointsEach = scores[0].valueAsNumber;
+        }
+        continue;
+      }
+      if (!enabled.checked) s.count = 0;
+      else if (count) s.count = count.valueAsNumber;
+      if (part === 'part2') {
+        s.points = scores.map((input) => input.valueAsNumber);
+        if (s.count && s.points.some((p, i) => i > 0 && p < s.points[i - 1])) {
+          error.textContent = 'Điểm Phần II không được giảm khi số ý đúng tăng.';
+          return;
+        }
+      } else {
+        s.pointsEach = s.count ? scores[0].valueAsNumber / s.count : 0;
+      }
+    }
+    submit.disabled = cancel.disabled = true;
+    try {
+      const code = kind.value === 'bgd-2025' ? '0101' : '101';
+      const saved = await saveExam({
+        name: name.value.trim(), className: className.value.trim(), sheetKind: kind.value,
+        tolerance: 0, sections, codes: [code], keys: { [code]: emptyKey(sections) },
+        ...(isCentral ? { central: true, codeSections: {}, subjectNames: {} } : {}),
+      });
+      await setActiveExam(saved.id);
+      dialog.close();
+      onSaved(saved);
+      openAnswerEditor(saved.id, onSaved);
+    } catch (err) {
+      error.textContent = `Không lưu được: ${err.message}`;
+      submit.disabled = cancel.disabled = false;
+    }
+  });
+  dialog.addEventListener('cancel', (event) => {
+    if (submit.disabled) event.preventDefault();
+  });
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.getElementById('modal-root').append(dialog);
+  dialog.showModal();
+}
+
+function openAnswerEditor(examId, onSaved) {
   const source = examId ? examById(examId) : null;
-  const hasResults = source ? resultsFor(source.id).length > 0 : false;
+  if (!source) return;
+  const hasResults = resultsFor(source.id).length > 0;
 
-  const draft = source
-    ? JSON.parse(JSON.stringify(source))
-    : {
-        id: null,
-        name: '',
-        className: '',
-        sheetKind,
-        tolerance: 0,
-        codes: ['101'],
-        sections: cloneSections(sheetKind),
-        keys: {},
-      };
+  const draft = JSON.parse(JSON.stringify(source));
+  const isCentralExam = !!draft.central;
+  draft.codeSections = Object.assign(Object.create(null), draft.codeSections || {});
+  draft.subjectNames = Object.assign(Object.create(null), draft.subjectNames || {});
 
-  draft.codes = Array.isArray(draft.codes) && draft.codes.length ? draft.codes : ['101'];
-  draft.keys = draft.keys || {};
+  draft.codes = Array.isArray(draft.codes) && draft.codes.length ? draft.codes : [draft.sheetKind === 'bgd-2025' ? '0101' : '101'];
+  draft.keys = Object.assign(Object.create(null), draft.keys);
   for (const c of draft.codes) {
     if (!draft.keys[c]) draft.keys[c] = emptyKey(draft.sections);
   }
@@ -207,42 +404,86 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
   const classInput = el('input', { type: 'text', value: draft.className, placeholder: 'VD: 12A1', autocomplete: 'off' });
   const kindSelect = el(
     'select',
-    { disabled: hasResults },
-    el('option', { value: '3part', text: 'Phiếu 3 phần — 18 TN · 4 Đ/S · 6 ngắn' }),
-    el('option', { value: '12-4-6', text: 'Phiếu 3 phần — 12 TN · 4 Đ/S · 6 ngắn' }),
-    el('option', { value: '120q', text: 'Phiếu 120 câu — 120 TN' })
+    { disabled: hasResults || isCentralExam },
+    ...Object.entries(SHEETS).map(([value, text]) => el('option', { value, text }))
   );
   kindSelect.value = draft.sheetKind;
 
   const tolInput = el('input', { type: 'number', step: '0.001', min: '0', value: draft.tolerance ?? 0 });
-  const codesInput = el('input', { type: 'text', value: draft.codes.join(', '), placeholder: '101, 102, 103', autocomplete: 'off' });
+  const codesInput = el('input', { type: 'text', value: draft.codes.join(', '), autocomplete: 'off' });
+  const codeHint = el('p', { class: 'muted small' });
+  function updateCodeHint() {
+    if (isCentralExam) {
+      codesInput.placeholder = '0111, 0104, 0212…';
+      codeHint.textContent = 'Mã đề 4 chữ số, 2 chữ số đầu là mã môn (01, 02…). Không giới hạn số mã đề; mỗi mã có bộ câu riêng.';
+      return;
+    }
+    const official = draft.sheetKind === 'bgd-2025';
+    codesInput.placeholder = official ? '0101, 0102' : '101, 102';
+    codeHint.textContent = official
+      ? 'Nhập đủ 4 chữ số, kể cả số 0 ở đầu. Cách nhau bằng dấu phẩy.'
+      : 'Cách nhau bằng dấu phẩy. Mỗi mã có bộ đáp án riêng.';
+  }
+  updateCodeHint();
 
   const tabHost = el('div', { class: 'code-tabs' });
   const keyHost = el('div', { class: 'key-editor' });
-  const keySummary = el('span', { class: 'muted' });
-  const excelInput = el('input', { type: 'file', accept: '.xlsx', 'aria-label': 'Chọn tệp đáp án SmartTest hoặc YoungMix' });
+  const keySummary = el('span', { class: 'muted', role: 'status' });
+  const excelInput = el('input', {
+    type: 'file',
+    accept: '.xlsx',
+    'aria-label': isCentralExam ? 'Chọn tệp Excel đáp án tổng hợp (Câu\\Mã đề)' : 'Chọn tệp đáp án SmartTest hoặc YoungMix',
+  });
   const excelStatus = el('p', { role: 'status', class: 'muted' });
+  const editorStatus = el('p', { role: 'status', class: 'kg-form-error' });
 
   const body = el('div', { class: 'exam-editor' });
 
   const info = el('div', { class: 'form-grid cols-2' });
+  if (isCentralExam) {
+    info.append(el('p', {
+      class: 'hint-box',
+      style: { gridColumn: '1 / -1' },
+      text: 'Chấm tập trung (Limited): mã đề 4 chữ số, 2 chữ số đầu là mã môn. Câu 1–40 Phần I, 41–48 Phần II, 49–54 Phần III; câu không dùng để trắng.',
+    }));
+  }
+  const subjectHost = el('div', { class: 'kg-subjects', style: { gridColumn: '1 / -1' } });
   info.append(
     field('Tên kỳ thi', nameInput),
     field('Lớp', classInput),
-    field('Loại phiếu', kindSelect, hasResults ? 'Đã có bài chấm nên không đổi được loại phiếu.' : 'Đổi loại phiếu sẽ đặt lại đáp án.'),
+    field('Loại phiếu', kindSelect, isCentralExam
+      ? 'Chấm tập trung dùng phiếu gốc Bộ GDĐT 2025 (tối đa 40/8/6 câu).'
+      : hasResults ? 'Đã có bài chấm nên không đổi được loại phiếu.' : 'Đổi loại phiếu sẽ đặt lại đáp án.'),
     field('Dung sai số (Phần III)', tolInput, 'VD 0.05: chấp nhận 1,45–1,55. Để 0 nếu khớp tuyệt đối.'),
-    field('Các mã đề', codesInput, 'Cách nhau bằng dấu phẩy. Mỗi mã có bộ đáp án riêng.')
+    el('div', {}, field('Các mã đề', codesInput), codeHint),
+    subjectHost
   );
-  body.append(info);
+  function renderSubjects() {
+    subjectHost.replaceChildren();
+    if (!isCentralExam) return;
+    const prefixes = [...new Set(draft.codes.map(subjectOfCode).filter(Boolean))].sort();
+    if (!prefixes.length) return;
+    subjectHost.append(el('p', { class: 'field-label', text: 'Tên môn theo 2 chữ số đầu của mã đề (không bắt buộc)' }));
+    for (const prefix of prefixes) {
+      const input = el('input', { type: 'text', value: draft.subjectNames[prefix] || '', placeholder: `Môn ${prefix}`, autocomplete: 'off' });
+      input.addEventListener('input', () => { draft.subjectNames[prefix] = input.value.trim(); });
+      subjectHost.append(el('label', { class: 'kg-field' }, el('span', { text: `Môn ${prefix}` }), input));
+    }
+  }
+  const options = el('details', { class: 'kg-options' }, el('summary', { text: 'Cài đặt bài' }), info);
 
   const keySection = el('section', { class: 'key-section' });
   const keyHead = el('div', { class: 'key-head' });
-  keyHead.append(el('div', {}, el('h3', { text: 'Đáp án' }), keySummary), el('div', { class: 'btn-row compact' }));
+  keyHead.append(el('div', {}, el('h3', { text: 'Mã đề' }), tabHost, keySummary),
+    el('button', { type: 'button', class: 'btn btn-sm', text: 'Sửa mã đề', onclick: () => {
+      options.open = true;
+      codesInput.focus();
+    } }));
+  const tools = el('details', { class: 'kg-options' }, el('summary', { text: 'Nhập / xuất đáp án' }));
   keySection.append(
-    keyHead,
-    field('Nhập Excel SmartTest / YoungMix', excelInput, 'Chọn loại phiếu phía trên, rồi mở tệp .xlsx. File chỉ chứa đáp án; thang điểm theo loại phiếu.'),
-    excelStatus, tabHost, keyHost
+    keyHead, tools, keyHost
   );
+  tools.append(field(isCentralExam ? 'Excel đáp án tổng hợp (Câu\\Mã đề)' : 'Excel SmartTest / YoungMix', excelInput), excelStatus);
   excelInput.addEventListener('change', async () => {
     const file = excelInput.files?.[0];
     if (!file) return;
@@ -251,21 +492,36 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
     excelStatus.textContent = 'Đang đọc đáp án…';
     try {
       if (!/\.xlsx$/i.test(file.name) || file.size > 8 * 1024 * 1024) throw new Error('Chọn tệp .xlsx không quá 8 MB.');
-      const imported = importAnswerKeys(await readXlsx(await file.arrayBuffer()), draft.sections);
+      const sheets = await readXlsx(await file.arrayBuffer());
+      let imported;
+      if (isCentralExam) {
+        imported = importCentralKeys(sheets);
+      } else {
+        const looksCentral = sheets.some((rows) => normHead(rows?.[0]?.[0]) === 'cau\\made');
+        if (looksCentral) {
+          throw new Error('Tệp này là bảng đáp án chấm tập trung (nhiều môn). Hãy tạo bài với tuỳ chọn “Chấm tập trung (Limited)”.');
+        }
+        imported = importAnswerKeys(sheets, draft.sections);
+      }
       if (kind !== draft.sheetKind) throw new Error('Loại phiếu đã đổi. Hãy chọn lại tệp.');
-      const keep = draft.codes.filter((c) => !imported.codes.includes(c) && (source || filledCount(draft.keys[c])));
-      if (keep.length + imported.codes.length > 20) throw new Error('Chỉ hỗ trợ tối đa 20 mã đề.');
+      const keep = draft.codes.filter((c) => !imported.codes.includes(c) && filledCount(draft.keys[c]) > 0);
       if (imported.codes.some((c) => filledCount(draft.keys[c])) && !window.confirm('Thay đáp án của các mã đề trùng trong tệp Excel?')) {
         excelStatus.textContent = 'Đã huỷ nhập Excel.';
         return;
       }
       draft.codes = [...imported.codes, ...keep];
       draft.keys = Object.assign(Object.create(null), draft.keys, imported.keys);
+      if (imported.codeSections) {
+        draft.codeSections = Object.assign(Object.create(null), draft.codeSections, imported.codeSections);
+      }
       selectedCode = imported.codes[0];
       codesInput.value = draft.codes.join(', ');
       renderTabs();
       renderKeys();
-      excelStatus.textContent = `Đã đọc ${imported.codes.length} mã đề. Kiểm tra đáp án rồi bấm ${source ? 'Lưu thay đổi' : 'Tạo và đi chấm'}.`;
+      const subjects = new Set(imported.codes.map(subjectOfCode).filter(Boolean)).size;
+      excelStatus.textContent = imported.codeSections
+        ? `Đã đọc ${imported.codes.length} mã đề (${subjects} môn). Kiểm tra rồi bấm Lưu đáp án.`
+        : `Đã đọc ${imported.codes.length} mã đề. Kiểm tra rồi bấm Lưu đáp án.`;
     } catch (err) {
       excelStatus.textContent = `Không nhập được: ${err.message}`;
     } finally {
@@ -274,7 +530,11 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
     }
   });
 
-  const toolbar = keyHead.lastChild;
+  const toolbar = el('div', { class: 'btn-row compact' });
+  tools.append(toolbar);
+  const typed = el('input', { type: 'checkbox', checked: isCentralExam, onchange: () => renderKeys() });
+  tools.append(el('label', { class: 'kg-typed' }, typed, 'Nhập bằng ô chữ / nhiều đáp án đúng'));
+  options.append(tnmakerSheets());
   toolbar.append(
     el('button', {
       type: 'button',
@@ -284,8 +544,8 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
         openPasteDialog(draft.sections, (key, count) => {
           draft.keys[selectedCode] = key;
           renderKeys();
-          toast(`Đã điền ${count} đáp án cho mã ${selectedCode}`, 'ok');
-        });
+          excelStatus.textContent = `Đã điền ${count} đáp án cho mã ${selectedCode}.`;
+        }, isCentralExam);
       },
     }),
     el('button', {
@@ -297,14 +557,8 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
     el('button', {
       type: 'button',
       class: 'btn btn-sm',
-      html: icon('download', 15) + '<span>Xuất CSV</span>',
-      onclick: () => exportKeys(),
-    }),
-    el('button', {
-      type: 'button',
-      class: 'btn btn-sm',
-      html: icon('print', 15) + '<span>In phiếu</span>',
-      onclick: () => openPrintDialog({ ...draft, name: nameInput.value.trim() || draft.name, className: classInput.value.trim(), sheetKind: kindSelect.value }),
+      html: icon('download', 15) + `<span>${isCentralExam ? 'Xuất Excel tổng hợp' : 'Xuất CSV'}</span>`,
+      onclick: () => (isCentralExam ? exportCentralXlsx() : exportKeys()),
     })
   );
 
@@ -321,13 +575,17 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
       if (Object.values(ci).some((x) => x < 0)) throw new Error('Cần 4 cột: Mã đề, Phần, Câu, Đáp án');
 
       let n = 0;
+      const R = CENTRAL_PART_RANGES;
       for (const r of rows.slice(1)) {
         const code = (r[ci.code] || '').trim() || selectedCode;
         const partRaw = norm(r[ci.part] || '');
         const part = partRaw === 'i' || partRaw === '1' ? 'part1' : partRaw === 'ii' || partRaw === '2' ? 'part2' : partRaw === 'iii' || partRaw === '3' ? 'part3' : null;
-        const q = Number((r[ci.q] || '').trim());
+        let q = Number((r[ci.q] || '').trim());
         const answer = (r[ci.a] || '').trim();
-        if (!part || !Number.isFinite(q) || q < 1 || !answer) continue;
+        if (!part || !Number.isInteger(q) || q < 1 || !answer) continue;
+        // Chấm tập trung: CSV có thể đánh số theo vị trí cố định (41–48, 49–56) hoặc theo thứ tự trong phần.
+        if (isCentralExam && q >= R[part][0] && q <= R[part][1]) q = q - R[part][0] + 1;
+        if (q > draft.sections[part].count) continue;
         if (!draft.codes.includes(code)) draft.codes.push(code);
         if (!draft.keys[code]) draft.keys[code] = emptyKey(draft.sections);
         const list = draft.keys[code][part];
@@ -339,9 +597,9 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
       codesInput.value = draft.codes.join(', ');
       renderTabs();
       renderKeys();
-      toast(`Đã nhập ${n} đáp án từ CSV`, 'ok');
+      excelStatus.textContent = `Đã nhập ${n} đáp án từ CSV.`;
     } catch (err) {
-      toast(`Nhập CSV lỗi: ${err.message}`, 'err', 5000);
+      excelStatus.textContent = `Nhập CSV lỗi: ${err.message}`;
     } finally {
       importKeyInput.value = '';
     }
@@ -362,6 +620,23 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
     toast('Đã xuất đáp án CSV', 'ok');
   }
 
+  function exportCentralXlsx() {
+    const codes = draft.codes.slice();
+    const R = CENTRAL_PART_RANGES;
+    const rows = [['Câu\\Mã đề', ...codes]];
+    for (let q = 1; q <= R.part3[1]; q += 1) {
+      rows.push([q, ...codes.map((code) => {
+        const k = draft.keys[code] || {};
+        if (q <= R.part1[1]) return String(k.part1?.[q - R.part1[0]] ?? '').trim();
+        if (q <= R.part2[1]) return String(k.part2?.[q - R.part2[0]] ?? '').trim();
+        return String(k.part3?.[q - R.part3[0]] ?? '').trim();
+      })]);
+    }
+    const bytes = writeXlsx([{ name: 'Đáp án chế độ tổng hợp', rows }]);
+    downloadBlob(`dap-an-tong-hop-${safeName(nameInput.value || 'ky-thi')}.xlsx`, new Blob([bytes], { type: XLSX_MIME }));
+    toast('Đã xuất Excel đáp án tổng hợp', 'ok');
+  }
+
   function filledCount(key) {
     return ['part1', 'part2', 'part3'].reduce(
       (a, p) => a + (key?.[p] || []).filter((x) => String(x || '').trim()).length,
@@ -372,23 +647,28 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
   function renderTabs() {
     tabHost.replaceChildren();
     for (const code of draft.codes) {
+      const prefix = subjectOfCode(code);
       tabHost.append(
         el(
           'button',
           {
             type: 'button',
             class: `code-tab${code === selectedCode ? ' active' : ''}`,
+            'aria-pressed': String(code === selectedCode),
+            title: isCentralExam && prefix ? `${draft.subjectNames?.[prefix] || `Môn ${prefix}`} · mã ${code}` : `Mã ${code}`,
             onclick: () => {
               selectedCode = code;
               renderTabs();
+              tabHost.querySelector('.active')?.focus();
               renderKeys();
             },
           },
           el('span', { text: code }),
-          el('i', { class: 'code-dot', title: `${filledCount(draft.keys[code])} đáp án` })
+          el('i', { class: 'code-dot', 'aria-hidden': 'true', title: `${filledCount(draft.keys[code])} đáp án` })
         )
       );
     }
+    renderSubjects();
   }
 
   function inputCell(value, onInput, opts = {}) {
@@ -412,13 +692,38 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
 
   function updateSummary() {
     const key = draft.keys[selectedCode] || emptyKey(draft.sections);
-    const s = draft.sections;
     const a = (key.part1 || []).filter((x) => String(x || '').trim()).length;
     const b = (key.part2 || []).filter((x) => String(x || '').trim()).length;
     const c = (key.part3 || []).filter((x) => String(x || '').trim()).length;
-    keySummary.textContent = `Mã ${selectedCode}: Phần I ${a}/${s.part1.count} · Phần II ${b}/${s.part2.count} · Phần III ${c}/${s.part3.count}`;
+    if (isCentralExam) {
+      const prefix = subjectOfCode(selectedCode);
+      const subject = prefix ? (draft.subjectNames?.[prefix] || `Môn ${prefix}`) : '';
+      const used = [lastFilled(key.part1), lastFilled(key.part2), lastFilled(key.part3)];
+      keySummary.textContent = `${subject ? `${subject} · ` : ''}${filledCount(key) ? `dùng ${used[0]}/${used[1]}/${used[2]} câu` : 'chưa nhập đáp án'}`;
+    } else {
+      const s = draft.sections;
+      keySummary.textContent = `Đã nhập ${a + b + c}/${s.part1.count + s.part2.count + s.part3.count} câu`;
+    }
     const tab = tabHost.querySelector('.code-tab.active .code-dot');
     if (tab) tab.classList.toggle('done', filledCount(key) > 0);
+  }
+
+  function choiceRow(question, answers, read, write) {
+    const choices = el('div', { class: 'kg-choices', role: 'group', 'aria-label': question });
+    const buttons = answers.map((answer) => el('button', {
+      type: 'button', class: 'kg-choice', text: answer,
+      onclick: () => {
+        write(read() === answer ? '' : answer);
+        sync();
+        updateSummary();
+      },
+    }));
+    function sync() {
+      buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(read().split('|').includes(answers[i]))));
+    }
+    sync();
+    choices.append(...buttons);
+    return choices;
   }
 
   function renderKeys() {
@@ -429,8 +734,13 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
     if (s.part1.count) {
       const sec = el('div', { class: 'key-block' });
       sec.append(el('div', { class: 'key-block-head' }, el('h4', { text: 'Phần I — Trắc nghiệm' }), el('span', { class: 'muted', text: `${s.part1.count} câu` })));
-      const grid = el('div', { class: `key-grid${s.part1.count > 40 ? ' dense' : ''}` });
+      const grid = el('div', { class: typed.checked ? 'key-grid' : 'kg-answer-grid' });
       for (let q = 0; q < s.part1.count; q += 1) {
+        if (!typed.checked) {
+          grid.append(el('div', { class: 'kg-answer-row' }, el('span', { text: String(q + 1) }),
+            choiceRow(`Phần I, câu ${q + 1}`, ['A', 'B', 'C', 'D'], () => key.part1[q] || '', (v) => { key.part1[q] = v; })));
+          continue;
+        }
         const cell = el('label', { class: 'key-cell' });
         cell.append(el('span', { class: 'key-q', text: String(q + 1) }));
         cell.append(
@@ -448,9 +758,24 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
 
     if (s.part2.count) {
       const sec = el('div', { class: 'key-block' });
-      sec.append(el('div', { class: 'key-block-head' }, el('h4', { text: 'Phần II — Đúng / Sai' }), el('span', { class: 'muted', text: '4 ký tự Đ/S, dùng * để bỏ qua ý' })));
-      const grid = el('div', { class: 'key-grid cols-4' });
+      sec.append(el('div', { class: 'key-block-head' }, el('h4', { text: 'Phần II — Đúng / Sai' }), el('span', { class: 'muted', text: '* = chấp nhận cả Đ và S' })));
+      const grid = el('div', { class: typed.checked ? 'key-grid cols-4' : 'kg-tf-grid' });
       for (let q = 0; q < s.part2.count; q += 1) {
+        if (!typed.checked) {
+          const n = s.part1.count + q + 1;
+          const group = el('fieldset', { class: 'kg-tf' }, el('legend', { text: `Câu ${n}` }));
+          for (const [i, label] of ['a', 'b', 'c', 'd'].entries()) {
+            const read = () => key.part2[q]?.[i] || '';
+            group.append(el('div', { class: 'kg-answer-row' }, el('span', { text: `${label})` }),
+              choiceRow(`Câu ${n}, ý ${label}`, ['Đ', 'S', '*'], read, (v) => {
+                const letters = Array.from({ length: 4 }, (_, index) => key.part2[q]?.[index] || '-');
+                letters[i] = v || '-';
+                key.part2[q] = letters.join('').replace(/-+$/, '');
+              })));
+          }
+          grid.append(group);
+          continue;
+        }
         const cell = el('label', { class: 'key-cell wide' });
         cell.append(el('span', { class: 'key-q', text: String(s.part1.count + q + 1) }));
         cell.append(
@@ -491,10 +816,11 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
   codesInput.addEventListener('change', () => {
     const codes = parseCodes(codesInput.value);
     if (!codes.length) {
-      toast('Cần ít nhất một mã đề', 'warn');
+      editorStatus.textContent = 'Cần ít nhất một mã đề.';
       codesInput.value = draft.codes.join(', ');
       return;
     }
+    editorStatus.textContent = '';
     draft.codes = codes;
     for (const c of codes) if (!draft.keys[c]) draft.keys[c] = emptyKey(draft.sections);
     if (!codes.includes(selectedCode)) selectedCode = codes[0];
@@ -503,49 +829,36 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
     renderKeys();
   });
 
-  kindSelect.addEventListener('change', async () => {
+  kindSelect.addEventListener('change', () => {
     const next = kindSelect.value;
     if (next === draft.sheetKind) return;
     const hasKeyData = Object.values(draft.keys).some((k) => filledCount(k) > 0);
-    if (hasKeyData) {
-      const ok = await confirmDialog({
-        title: 'Đổi loại phiếu?',
-        message: 'Đổi loại phiếu sẽ đặt lại toàn bộ đáp án đang nhập. Tiếp tục?',
-        okText: 'Đổi và đặt lại',
-        danger: true,
-      });
-      if (!ok) {
-        kindSelect.value = draft.sheetKind;
-        return;
-      }
+    if (hasKeyData && !window.confirm('Đổi loại phiếu sẽ đặt lại toàn bộ đáp án đang nhập. Tiếp tục?')) {
+      kindSelect.value = draft.sheetKind;
+      return;
     }
     draft.sheetKind = next;
+    updateCodeHint();
     draft.sections = cloneSections(next);
-    draft.keys = {};
+    draft.keys = Object.create(null);
     for (const c of draft.codes) draft.keys[c] = emptyKey(draft.sections);
     renderTabs();
     renderKeys();
   });
 
   const footer = el('div', { class: 'btn-row spread' });
-  const leftActions = el('div', { class: 'btn-row' });
   if (source) {
-    leftActions.append(
+    options.append(
       el('button', {
         type: 'button',
         class: 'btn btn-danger-ghost',
         html: icon('trash', 16) + '<span>Xoá kỳ thi</span>',
         onclick: async () => {
           const n = resultsFor(source.id).length;
-          const ok = await confirmDialog({
-            title: 'Xoá kỳ thi',
-            message: `Xoá “${source.name}”${n ? ` cùng ${n} bài đã chấm và ảnh phiếu` : ''}? Không hoàn tác được.`,
-            okText: 'Xoá vĩnh viễn',
-            danger: true,
-          });
+          const ok = window.confirm(`Xóa “${source.name}”${n ? ` cùng ${n} bài đã chấm và ảnh phiếu` : ''}? Không hoàn tác được.`);
           if (!ok) return;
           await deleteExam(source.id);
-          closeModal();
+      closeModal();
           toast('Đã xoá kỳ thi', 'ok');
           onSaved(null);
         },
@@ -559,22 +872,47 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
     el('button', {
       type: 'button',
       class: 'btn btn-primary',
-      html: icon('check', 17) + `<span>${source ? 'Lưu thay đổi' : 'Tạo và đi chấm'}</span>`,
-      onclick: async () => {
+      text: 'Lưu đáp án',
+      onclick: async (event) => {
+        const button = event.currentTarget;
         const name = nameInput.value.trim();
         if (!name) {
-          toast('Nhập tên kỳ thi', 'warn');
+          options.open = true;
+          editorStatus.textContent = 'Nhập tên bài.';
           nameInput.focus();
           return;
         }
         const codes = parseCodes(codesInput.value);
         if (!codes.length) {
-          toast('Nhập ít nhất một mã đề', 'warn');
+          options.open = true;
+          editorStatus.textContent = 'Nhập ít nhất một mã đề.';
           codesInput.focus();
           return;
         }
-        const keys = {};
+        if (draft.sheetKind === 'bgd-2025' && codes.some((code) => !/^\d{4}$/.test(code))) {
+          options.open = true;
+          editorStatus.textContent = 'Mã đề của phiếu gốc Bộ GDĐT phải có đúng 4 chữ số (ví dụ 0101).';
+          codesInput.focus();
+          return;
+        }
+        const keys = Object.create(null);
         for (const c of codes) keys[c] = draft.keys[c] || emptyKey(draft.sections);
+
+        // Chấm tập trung: số câu dùng của từng mã suy ra từ ô đáp án điền cuối cùng.
+        let codeSections = draft.codeSections || {};
+        let subjectNames = draft.subjectNames || {};
+        if (isCentralExam) {
+          codeSections = Object.create(null);
+          for (const c of codes) {
+            const k = keys[c];
+            codeSections[c] = {
+              part1: lastFilled(k.part1),
+              part2: lastFilled(k.part2),
+              part3: lastFilled(k.part3),
+            };
+          }
+          subjectNames = { ...draft.subjectNames };
+        }
 
         const record = {
           ...draft,
@@ -585,150 +923,95 @@ export function openExamEditor(examId = null, onSaved = () => {}, sheetKind = '3
           codes,
           keys,
           sections: draft.sections,
+          ...(isCentralExam ? { central: true, codeSections, subjectNames } : {}),
         };
+        button.disabled = true;
         try {
           const saved = await saveExam(record);
-          await setActiveExam(saved.id);
           closeModal();
-          toast(source ? 'Đã lưu kỳ thi' : 'Đã tạo kỳ thi', 'ok');
+          toast('Đã lưu đáp án', 'ok');
           onSaved(saved);
         } catch (err) {
-          toast(`Lỗi lưu: ${err.message}`, 'err', 5000);
+          editorStatus.textContent = `Lỗi lưu: ${err.message}`;
+          button.disabled = false;
         }
       },
     })
   );
 
-  footer.append(leftActions, rightActions);
-  body.append(keySection, importKeyInput);
+  footer.append(rightActions);
+  body.append(editorStatus, keySection, options, importKeyInput);
 
   renderTabs();
   renderKeys();
 
   openModal({
-    title: source ? 'Sửa kỳ thi' : 'Tạo kỳ thi',
-    subtitle: 'Đáp án lưu trên máy. Nhiều mã đề thì mỗi mã một bộ đáp án.',
+    className: 'kg-key-dialog',
+    native: true,
+    title: 'Đáp án',
+    subtitle: source.name,
     wide: true,
     body,
     footer,
   });
 }
 
-export function renderExams(root, ctx) {
-  const head = el('div', { class: 'page-head' });
-  head.append(
-    el(
-      'div',
-      {},
-      el('h1', { text: 'Kỳ thi & đáp án' }),
-      el('p', { class: 'page-sub', text: 'Mỗi kỳ thi gồm loại phiếu, danh sách mã đề và đáp án từng mã. Đổi đáp án xong có thể chấm lại toàn bộ.' })
-    ),
-    el('button', {
-      type: 'button',
-      class: 'btn btn-primary',
-      html: icon('plus', 18) + '<span>Tạo kỳ thi</span>',
-      onclick: () => openExamEditor(null, () => ctx.go('scan')),
-    })
-  );
-
-  const card = el('section', { class: 'card' });
-  if (!state.exams.length) {
-    card.append(
-      emptyState({
-        title: 'Chưa có kỳ thi',
-        message: 'Tạo kỳ thi đầu tiên: đặt tên, chọn loại phiếu, nhập đáp án cho mã đề 101 (hoặc mã bạn dùng).',
-        action: el('button', { type: 'button', class: 'btn btn-primary', text: 'Tạo kỳ thi', onclick: () => openExamEditor(null, () => ctx.go('scan')) }),
-      })
-    );
-  } else {
-    const list = el('div', { class: 'exam-cards' });
-    for (const exam of state.exams) {
-      const rs = resultsFor(exam.id);
-      const scored = rs.filter((r) => Number(r.max) > 0);
-      const mean = scored.length ? scored.reduce((a, r) => a + Number(r.score), 0) / scored.length : NaN;
-      const article = el('article', { class: 'exam-card' });
-
-      article.append(
-        el(
-          'div',
-          { class: 'exam-card-top' },
-          el(
-            'div',
-            {},
-            el('h3', { text: exam.name }),
-            el('p', { class: 'muted', text: [exam.className, `tạo ${fmtDate(exam.createdAt)}`].filter(Boolean).join(' · ') })
-          ),
-          el('span', { class: 'pill pill-teal', text: sheetBadge(exam.sheetKind) })
-        )
-      );
-
-      const chips = el('div', { class: 'chips' });
-      chips.append(el('span', { class: 'chip', text: `${(exam.codes || []).length} mã đề` }));
-      chips.append(el('span', { class: 'chip', text: `${rs.length} bài đã chấm` }));
-      if (Number.isFinite(mean)) chips.append(el('span', { class: 'chip chip-strong', text: `TB ${fmtNum(mean, 2)}` }));
-      if (Number(exam.tolerance) > 0) chips.append(el('span', { class: 'chip', text: `dung sai ±${fmtNum(exam.tolerance, 3)}` }));
-      article.append(chips);
-
-      const actions = el('div', { class: 'exam-card-actions' });
-      actions.append(
-        el('button', {
-          type: 'button',
-          class: 'btn btn-sm btn-primary',
-          html: icon('scan', 16) + '<span>Quét phiếu</span>',
-          onclick: async () => {
-            await setActiveExam(exam.id);
-            ctx.go('scan');
-          },
-        }),
-        el('button', {
-          type: 'button',
-          class: 'btn btn-sm',
-          html: icon('results', 16) + '<span>Kết quả</span>',
-          onclick: async () => {
-            await setActiveExam(exam.id);
-            ctx.go('results');
-          },
-        }),
-        el('button', {
-          type: 'button',
-          class: 'btn btn-sm',
-          html: icon('print', 16) + '<span>In</span>',
-          onclick: () => openPrintDialog(exam),
-        }),
-        el('button', {
-          type: 'button',
-          class: 'icon-btn',
-          title: 'Sửa kỳ thi',
-          'aria-label': 'Sửa kỳ thi',
-          html: icon('edit', 17),
-          onclick: () => openExamEditor(exam.id, () => ctx.refresh()),
-        }),
-        el('button', {
-          type: 'button',
-          class: 'icon-btn icon-btn-danger',
-          title: 'Xoá kỳ thi',
-          'aria-label': 'Xoá kỳ thi',
-          html: icon('trash', 17),
-          onclick: async () => {
-            const n = resultsFor(exam.id).length;
-            const ok = await confirmDialog({
-              title: 'Xoá kỳ thi',
-              message: `Xoá “${exam.name}”${n ? ` cùng ${n} bài đã chấm` : ''}? Không hoàn tác được.`,
-              okText: 'Xoá',
-              danger: true,
-            });
-            if (!ok) return;
-            await deleteExam(exam.id);
-            toast('Đã xoá kỳ thi', 'ok');
-            ctx.refresh();
-          },
-        })
-      );
-      article.append(actions);
-      list.append(article);
+export function renderExams(root, ctx, menu = null) {
+  const create = () => openExamEditor(null, ctx.refresh);
+  const query = el('input', { type: 'search', placeholder: 'Tên bài hoặc lớp', 'aria-label': 'Tìm bài kiểm tra' });
+  const search = el('details', { class: 'kg-search' }, el('summary', { text: 'Tìm' }), query);
+  search.addEventListener('toggle', () => {
+    if (search.open) query.focus();
+    else if (query.value) { query.value = ''; renderList(); }
+  });
+  const list = el('div', { class: 'kg-exam-list' });
+  function renderList() {
+    list.replaceChildren();
+    const exams = state.exams.filter((exam) => norm(`${exam.name} ${exam.className || ''}`).includes(norm(query.value)));
+    if (!exams.length) {
+      list.append(emptyState({
+        title: state.exams.length ? 'Không tìm thấy bài' : 'Chưa có bài kiểm tra',
+        message: state.exams.length ? 'Thử tên bài hoặc lớp khác.' : 'Bấm dấu + để tạo bài mới.',
+      }));
     }
-    card.append(list);
+    for (const exam of exams) {
+      const isCentral = !!exam.central;
+      const subjects = isCentral
+        ? new Set((exam.codes || []).map(subjectOfCode).filter(Boolean)).size
+        : 0;
+      const total = Object.values(exam.sections).reduce((n, part) => n + part.count, 0);
+      const count = resultsFor(exam.id).length;
+      const go = async (route) => {
+        try {
+          await setActiveExam(exam.id);
+          ctx.go(route);
+        } catch (err) {
+          toast(`Không mở được bài: ${err.message}`, 'err');
+        }
+      };
+      const card = el('article', { class: 'kg-exam-card' },
+        el('button', { type: 'button', class: 'kg-exam-open', onclick: () => openAnswerEditor(exam.id, ctx.refresh) },
+          el('span', { class: 'kg-exam-name' }, el('strong', { text: exam.name }),
+            el('small', {
+              text: isCentral
+                ? `Chấm tập trung · ${(exam.codes || []).length} mã · ${subjects} môn`
+                : SHEETS[exam.sheetKind] || sheetBadge(exam.sheetKind),
+            })),
+          el('span', { class: 'kg-exam-meta', text: exam.className || 'Trống' }, el('small', { text: fmtDate(exam.createdAt) })),
+          el('span', { class: 'kg-exam-meta', text: isCentral ? 'Số môn' : 'Số câu' }, el('strong', { text: isCentral ? subjects : total }))),
+        el('details', { class: 'kg-exam-actions' }, el('summary', { text: 'Thao tác' }),
+          el('div', { class: 'btn-row' },
+            el('button', { type: 'button', class: 'btn btn-sm', text: 'Chấm bài', onclick: () => go('scan') }),
+            el('button', { type: 'button', class: 'btn btn-sm', text: `Kết quả (${count})`, onclick: () => go('results') }),
+            el('button', { type: 'button', class: 'btn btn-sm', text: 'In phiếu', onclick: () => openPrintDialog(exam) }))));
+      list.append(card);
+    }
   }
-
-  root.append(head, card);
+  query.addEventListener('input', renderList);
+  renderList();
+  root.append(el('section', { class: 'kg-exams' },
+    el('header', { class: 'kg-exam-head' }, menu, el('h1', { text: 'Kiểm tra' }), search),
+    list,
+    el('button', { type: 'button', class: 'kg-fab', 'aria-label': 'Tạo bài mới', title: 'Tạo bài mới',
+      html: icon('plus', 26), onclick: create })));
 }

@@ -16,6 +16,8 @@
  * mảng chuỗi (ô rỗng = '').
  */
 
+import { zipStore } from './zip.js';
+
 // ---------------------------------------------------------------- giới hạn an toàn
 
 const MAX_ENTRIES = 4096;
@@ -610,4 +612,128 @@ export async function readXlsx(arrayBuffer) {
     sheets.push(sheetRows(xml, shared));
   }
   return sheets;
+}
+
+// ---------------------------------------------------------------- ghi XLSX
+
+const ENCODER = new TextEncoder();
+
+function xmlText(value) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function colLetters(index) {
+  let n = index + 1;
+  let out = '';
+  while (n > 0) {
+    const r = (n - 1) % 26;
+    out = String.fromCharCode(65 + r) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
+function sheetName(raw, i) {
+  const clean = String(raw || '')
+    .replace(/[\\/?*[\]:]/g, ' ')
+    .trim()
+    .slice(0, 31);
+  return clean || `Sheet${i + 1}`;
+}
+
+function cellXml(value, ref) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return '';
+    return `<c r="${ref}"><v>${value}</v></c>`;
+  }
+  if (typeof value === 'boolean') return `<c r="${ref}" t="b"><v>${value ? 1 : 0}</v></c>`;
+  const text = String(value);
+  if (text === '') return '';
+  return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xmlText(text)}</t></is></c>`;
+}
+
+function worksheetXml(rows) {
+  let out = '';
+  for (let r = 0; r < rows.length; r += 1) {
+    const row = rows[r] || [];
+    let cells = '';
+    for (let c = 0; c < row.length; c += 1) {
+      cells += cellXml(row[c], `${colLetters(c)}${r + 1}`);
+    }
+    if (cells) out += `<row r="${r + 1}">${cells}</row>`;
+  }
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${out}</sheetData></worksheet>`;
+}
+
+/**
+ * Tạo tệp Excel .xlsx thuần trình duyệt (inline string + số), không thư viện ngoài.
+ * @param {Array<{name?:string, rows:Array<Array<string|number|null>>}>|Array<Array<Array<string|number|null>>>} sheets
+ * @returns {Uint8Array}
+ */
+export function writeXlsx(sheets) {
+  const list = (Array.isArray(sheets) ? sheets : [sheets]).map((s, i) => {
+    const bare = Array.isArray(s);
+    const name = sheetName(bare ? `Sheet${i + 1}` : s?.name, i);
+    return { name, rows: bare ? s : s?.rows || [] };
+  });
+  if (!list.length) list.push({ name: 'Sheet1', rows: [] });
+
+  const usedNames = new Set();
+  for (const s of list) {
+    let name = s.name;
+    let n = 2;
+    while (usedNames.has(name.toLowerCase())) name = `${s.name.slice(0, 28)} (${n++})`;
+    usedNames.add(name.toLowerCase());
+    s.name = name;
+  }
+
+  const files = [];
+  const add = (name, text) => files.push({ name, data: ENCODER.encode(text) });
+
+  add(
+    '[Content_Types].xml',
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      list.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('') +
+      '</Types>'
+  );
+  add(
+    '_rels/.rels',
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+      '</Relationships>'
+  );
+  add(
+    'xl/workbook.xml',
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheets>' +
+      list.map((s, i) => `<sheet name="${xmlText(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('') +
+      '</sheets></workbook>'
+  );
+  add(
+    'xl/_rels/workbook.xml.rels',
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      list.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') +
+      '</Relationships>'
+  );
+  list.forEach((s, i) => add(`xl/worksheets/sheet${i + 1}.xml`, worksheetXml(s.rows)));
+
+  return zipStore(files);
+}
+
+/** Tên tệp .xlsx an toàn cho Windows (không đổi đuôi). */
+export function xlsxFileName(base) {
+  return `${String(base ?? '').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim() || 'bang-tinh'}.xlsx`;
 }

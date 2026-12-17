@@ -8,7 +8,12 @@ import { LETTERS } from '../layout.js';
 
 const TF = ['Đ', 'S'];
 
-export function createAnswerForm({ sections, answers = {}, key = null, flags = [], onChange = null, showKey = false }) {
+export function createAnswerForm({ sections, answers = {}, key = null, flags = [], onChange = null, showKey = false, base = null }) {
+  const off2 = base?.part2 ?? sections.part1.count;
+  const off3 = base?.part3 ?? sections.part1.count + sections.part2.count;
+  const no2 = (q) => off2 + q + 1;
+  const no3 = (q) => off3 + q + 1;
+
   const model = {
     part1: Array.from({ length: sections.part1.count }, (_, i) => String(answers.part1?.[i] ?? '')),
     part2: Array.from({ length: sections.part2.count }, (_, q) =>
@@ -134,7 +139,7 @@ export function createAnswerForm({ sections, answers = {}, key = null, flags = [
         const row = el('div', { class: 'af-row af-row-tf', dataset: { row: `part2|${q}` } });
         if (flagKeys.has(`part2|${q}|0`)) row.classList.add('flagged');
 
-        row.append(el('span', { class: 'af-q', text: String(sections.part1.count + q + 1) }));
+        row.append(el('span', { class: 'af-q', text: String(no2(q)) }));
 
         const wrap = el('div', { class: 'af-tf' });
         for (let i = 0; i < sections.part2.ideas; i += 1) {
@@ -147,7 +152,7 @@ export function createAnswerForm({ sections, answers = {}, key = null, flags = [
                 type: 'button',
                 class: `bub bub-tf${on ? ' on' : ''}`,
                 text: ch,
-                'aria-label': `Câu ${sections.part1.count + q + 1} ý ${String.fromCharCode(97 + i)} chọn ${ch}`,
+                'aria-label': `Câu ${no2(q)} ý ${String.fromCharCode(97 + i)} chọn ${ch}`,
                 onclick: () => toggle2(q, i, ch),
               })
             );
@@ -184,7 +189,7 @@ export function createAnswerForm({ sections, answers = {}, key = null, flags = [
       for (let q = 0; q < sections.part3.count; q += 1) {
         const row = el('div', { class: 'af-row af-row-short', dataset: { row: `part3|${q}` } });
         if (flagKeys.has(`part3|${q}|0`)) row.classList.add('flagged');
-        row.append(el('span', { class: 'af-q', text: String(sections.part1.count + sections.part2.count + q + 1) }));
+        row.append(el('span', { class: 'af-q', text: String(no3(q)) }));
 
         const input = el('input', {
           type: 'text',
@@ -194,7 +199,7 @@ export function createAnswerForm({ sections, answers = {}, key = null, flags = [
           spellcheck: 'false',
           placeholder: 'kết quả',
           value: model.part3[q],
-          'aria-label': `Câu ${sections.part1.count + sections.part2.count + q + 1} trả lời ngắn`,
+          'aria-label': `Câu ${no3(q)} trả lời ngắn`,
         });
         input.addEventListener('input', () => {
           model.part3[q] = input.value;

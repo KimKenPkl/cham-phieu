@@ -22,9 +22,12 @@ import {
   getPhoto,
   studentBySbd,
 } from '../state.js';
-import { gradeResult, totalMax, round } from '../grader.js';
-import { toCSV, downloadText, safeName } from '../csv.js';
+import { gradeResult, totalMax, round, sectionsForCode, sectionOffsets, subjectOfCode } from '../grader.js';
+import { toCSV, downloadText, downloadBlob, safeName } from '../csv.js';
+import { writeXlsx } from '../xlsx.js';
 import { createAnswerForm } from './answer-form.js';
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 let photoUrls = [];
 
@@ -33,13 +36,31 @@ function revokePhotos() {
   photoUrls = [];
 }
 
-function flagLabel(exam, f) {
+/** Tên môn suy từ tiền tố mã đề (chấm tập trung); rỗng nếu không có. */
+function subjectLabel(exam, code) {
+  const prefix = subjectOfCode(code);
+  if (!prefix) return '';
+  return exam?.subjectNames?.[prefix] || `Môn ${prefix}`;
+}
+
+/** Tên / lớp / phòng: ưu tiên danh bạ hiện tại, không có thì lấy bản chụp lúc chấm. */
+function studentInfo(r) {
+  const stu = r.sbd ? studentBySbd(r.sbd) : null;
+  return {
+    name: stu?.name || r.name || '',
+    className: stu?.className || r.className || '',
+    room: stu?.room || r.room || '',
+  };
+}
+
+function flagLabel(exam, f, code = '') {
   const [sec, q] = String(f.key).split('|');
   const n = Number(q);
+  const off = sectionOffsets(exam, code);
   let label;
   if (sec === 'part1') label = `Câu ${n + 1}`;
-  else if (sec === 'part2') label = `Câu ${exam.sections.part1.count + n + 1}`;
-  else if (sec === 'part3') label = `Câu ${exam.sections.part1.count + exam.sections.part2.count + n + 1}`;
+  else if (sec === 'part2') label = `Câu ${off.part2 + n + 1}`;
+  else if (sec === 'part3') label = `Câu ${off.part3 + n + 1}`;
   else if (sec === 'sbd') label = `SBD cột ${n + 1}`;
   else if (sec === 'code') label = `Mã đề cột ${n + 1}`;
   else label = sec;
@@ -54,18 +75,34 @@ function scoreTone(score, max) {
   return r >= 0.8 ? 'score-good' : r >= 0.5 ? 'score-mid' : 'score-low';
 }
 
+/** Số câu / ý thực sự được chấm của từng phần (bỏ câu để trắng trong đáp án). */
+function partTotals(result, s) {
+  const used = (arr, fallback) => {
+    if (!Array.isArray(arr)) return fallback;
+    return arr.filter((x) => x && !x.skipped).length;
+  };
+  return {
+    p1: used(result.detail?.part1, s.part1.count),
+    p2: used(result.detail?.part2, s.part2.count) * (s.part2.ideas || 4),
+    p3: used(result.detail?.part3, s.part3.count),
+  };
+}
+
 function renderBreakdown(exam, result) {
   const d = result.detail;
+  const s = sectionsForCode(exam, result.code);
+  const off = sectionOffsets(exam, result.code);
   const wrap = el('div', { class: 'breakdown' });
   if (!d) {
     wrap.append(el('p', { class: 'muted', text: 'Bài này không có dữ liệu chấm chi tiết (có thể do chưa có đáp án lúc lưu).' }));
     return wrap;
   }
 
-  if (d.part1?.length) {
+  const p1 = (d.part1 || []).filter((item) => !item.skipped);
+  if (p1.length) {
     wrap.append(el('h4', { class: 'bd-title', text: 'Phần I — Trắc nghiệm' }));
     const grid = el('div', { class: 'bd-grid' });
-    for (const item of d.part1) {
+    for (const item of p1) {
       const cell = el('div', { class: `bd-cell ${item.ok ? 'ok' : item.got ? 'bad' : 'blank'}` });
       cell.append(el('span', { class: 'bd-q', text: String(item.q + 1) }));
       cell.append(el('span', { class: 'bd-got', text: item.got || '–' }));
@@ -76,11 +113,12 @@ function renderBreakdown(exam, result) {
     wrap.append(grid);
   }
 
-  if (d.part2?.length) {
+  const p2 = (d.part2 || []).filter((item) => !item.skipped);
+  if (p2.length) {
     wrap.append(el('h4', { class: 'bd-title', text: 'Phần II — Đúng / Sai' }));
-    for (const item of d.part2) {
-      const row = el('div', { class: `bd-row ${item.hit === exam.sections.part2.ideas ? 'ok' : item.hit ? 'part' : 'bad'}` });
-      row.append(el('span', { class: 'bd-q', text: String(exam.sections.part1.count + item.q + 1) }));
+    for (const item of p2) {
+      const row = el('div', { class: `bd-row ${item.hit === s.part2.ideas ? 'ok' : item.hit ? 'part' : 'bad'}` });
+      row.append(el('span', { class: 'bd-q', text: String(off.part2 + item.q + 1) }));
       const ideas = el('div', { class: 'bd-ideas' });
       for (const idea of item.ideas || []) {
         ideas.append(
@@ -92,16 +130,17 @@ function renderBreakdown(exam, result) {
         );
       }
       row.append(ideas);
-      row.append(el('span', { class: 'bd-pts', text: `${item.hit}/${exam.sections.part2.ideas} · ${fmtNum(item.points, 2)} đ` }));
+      row.append(el('span', { class: 'bd-pts', text: `${item.hit}/${s.part2.ideas} · ${fmtNum(item.points, 2)} đ` }));
       wrap.append(row);
     }
   }
 
-  if (d.part3?.length) {
+  const p3 = (d.part3 || []).filter((item) => !item.skipped);
+  if (p3.length) {
     wrap.append(el('h4', { class: 'bd-title', text: 'Phần III — Trả lời ngắn' }));
-    for (const item of d.part3) {
+    for (const item of p3) {
       const row = el('div', { class: `bd-row ${item.ok ? 'ok' : 'bad'}` });
-      row.append(el('span', { class: 'bd-q', text: String(exam.sections.part1.count + exam.sections.part2.count + item.q + 1) }));
+      row.append(el('span', { class: 'bd-q', text: String(off.part3 + item.q + 1) }));
       row.append(el('span', { class: 'bd-got wide', text: item.got || '–' }));
       row.append(el('span', { class: 'bd-exp', text: item.ok ? '✓' : `đáp án: ${item.expected || '–'}` }));
       row.append(el('span', { class: 'bd-pts', text: `${fmtNum(item.points, 2)} đ` }));
@@ -115,14 +154,26 @@ function renderBreakdown(exam, result) {
 function openDetail(exam, result, ctx) {
   revokePhotos();
   const body = el('div', { class: 'detail' });
+  const stu = studentInfo(result);
+  const subj = subjectLabel(exam, result.code);
 
   const head = el('div', { class: 'detail-head' });
   head.append(
     el(
       'div',
       {},
-      el('h3', { text: result.name || `SBD ${result.sbd}` }),
-      el('p', { class: 'muted', text: [result.name ? `SBD ${result.sbd}` : '', result.code ? `mã đề ${result.code}` : '', fmtDateTime(result.createdAt)].filter(Boolean).join(' · ') })
+      el('h3', { text: stu.name || `SBD ${result.sbd}` }),
+      el('p', {
+        class: 'muted',
+        text: [
+          stu.name ? `SBD ${result.sbd}` : '',
+          stu.className ? `Lớp ${stu.className}` : '',
+          stu.room ? `Phòng ${stu.room}` : '',
+          subj,
+          result.code ? `mã đề ${result.code}` : '',
+          fmtDateTime(result.createdAt),
+        ].filter(Boolean).join(' · '),
+      })
     ),
     el(
       'div',
@@ -137,7 +188,7 @@ function openDetail(exam, result, ctx) {
 
   if (result.flags?.length) {
     const flags = el('div', { class: 'flag-list' });
-    for (const f of result.flags) flags.append(el('span', { class: 'flag-chip static', text: flagLabel(exam, f) }));
+    for (const f of result.flags) flags.append(el('span', { class: 'flag-chip static', text: flagLabel(exam, f, result.code) }));
     body.append(el('h4', { class: 'bd-title', text: `Cảnh báo khi đọc (${result.flags.length})` }), flags);
   }
 
@@ -206,16 +257,54 @@ function openDetail(exam, result, ctx) {
 function openEditResult(exam, result, onSaved) {
   const sbdInput = el('input', { type: 'text', class: 'input', value: result.sbd || '', maxlength: 12, inputmode: 'numeric' });
   const codeInput = el('input', { type: 'text', class: 'input', value: result.code || '', maxlength: 8 });
-
+  const codeHint = el('p', { class: 'muted small', hidden: true });
+  const studentNote = el('p', { class: 'muted small' });
   const scoreBox = el('div', { class: 'score-preview' });
+  const formHost = el('div', {});
 
-  const form = createAnswerForm({
-    sections: exam.sections,
-    answers: result.answers,
-    key: exam.keys?.[result.code],
-    flags: result.flags || [],
-    onChange: () => update(),
-  });
+  let builtCode = null;
+  let form = null;
+
+  function buildForm(code) {
+    const sections = sectionsForCode(exam, code);
+    const answers = form ? form.getAnswers() : result.answers || {};
+    form = createAnswerForm({
+      sections,
+      answers,
+      key: exam.keys?.[code] || null,
+      flags: result.flags || [],
+      onChange: () => update(),
+      base: sectionOffsets(exam, code),
+    });
+    formHost.replaceChildren(form.root);
+    builtCode = code;
+  }
+
+  function refreshStudent() {
+    const sbd = sbdInput.value.trim();
+    const student = sbd ? studentBySbd(sbd) : null;
+    studentNote.textContent = student
+      ? `Khớp danh bạ: ${student.name}${student.className ? ` · ${student.className}` : ''}${student.room ? ` · Phòng ${student.room}` : ''}`
+      : sbd
+        ? 'Không có trong danh bạ — vẫn lưu bình thường.'
+        : 'Chưa nhập SBD.';
+    studentNote.classList.toggle('ok', !!student);
+  }
+
+  function refreshCodeHint() {
+    const code = codeInput.value.trim();
+    if (!exam.central) {
+      codeHint.hidden = true;
+      codeHint.textContent = '';
+      return;
+    }
+    codeHint.hidden = false;
+    const s = sectionsForCode(exam, code);
+    const subj = subjectLabel(exam, code);
+    codeHint.textContent = exam.keys?.[code]
+      ? `${subj || `Mã ${code}`} · dùng ${s.part1.count}/${s.part2.count}/${s.part3.count} câu`
+      : `${subj || `Mã ${code}`} · chưa có đáp án cho mã này`;
+  }
 
   function update() {
     const code = codeInput.value.trim();
@@ -236,13 +325,22 @@ function openEditResult(exam, result, onSaved) {
     );
   }
 
-  codeInput.addEventListener('input', update);
+  function onCodeChanged() {
+    const code = codeInput.value.trim();
+    if (code !== builtCode) buildForm(code);
+    refreshCodeHint();
+    update();
+  }
+
+  sbdInput.addEventListener('input', refreshStudent);
+  codeInput.addEventListener('input', onCodeChanged);
+  codeInput.addEventListener('change', onCodeChanged);
 
   const meta = el('div', { class: 'form-grid cols-2' });
   meta.append(field('Số báo danh', sbdInput), field('Mã đề', codeInput));
 
   const body = el('div', { class: 'edit-result' });
-  body.append(meta, scoreBox, form.root);
+  body.append(meta, codeHint, studentNote, scoreBox, formHost);
 
   const footer = el('div', { class: 'btn-row' });
   footer.append(
@@ -268,10 +366,12 @@ function openEditResult(exam, result, onSaved) {
           ...result,
           sbd,
           name: student?.name || result.name || '',
+          className: student?.className || result.className || '',
+          room: student?.room || result.room || '',
           code,
           answers,
           score: graded ? graded.score : 0,
-          max: graded ? graded.max : totalMax(exam),
+          max: graded ? graded.max : totalMax(exam, code),
           detail: graded ? graded.detail : null,
           correct: graded ? graded.correct : null,
           note: key ? '' : 'Chưa có đáp án cho mã đề này',
@@ -283,8 +383,54 @@ function openEditResult(exam, result, onSaved) {
     })
   );
 
+  buildForm(codeInput.value.trim());
+  refreshCodeHint();
+  refreshStudent();
   update();
   openModal({ title: `Sửa bài SBD ${result.sbd}`, subtitle: 'Đáp án hiển thị bên phải mỗi câu khi bật “Hiện đáp án”.', wide: true, body, footer });
+}
+
+function bySbd(a, b) {
+  return String(a.sbd || '').localeCompare(String(b.sbd || ''), 'vi', { numeric: true });
+}
+
+function groupBy(list, keyFn) {
+  const map = new Map();
+  for (const item of list) {
+    const k = String(keyFn(item) ?? '').trim();
+    if (!k) continue;
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(item);
+  }
+  return map;
+}
+
+function resultHeader(showSubject) {
+  return [
+    'SBD', 'Họ và tên', 'Lớp', 'Phòng thi',
+    ...(showSubject ? ['Môn'] : []),
+    'Mã đề', 'Điểm', 'Điểm tối đa', 'Phần I đúng', 'Phần II ý đúng', 'Phần III đúng', 'Cảnh báo', 'Nguồn', 'Thời gian',
+  ];
+}
+
+function resultRow(r, exam, showSubject) {
+  const stu = studentInfo(r);
+  return [
+    r.sbd,
+    stu.name,
+    stu.className,
+    stu.room,
+    ...(showSubject ? [subjectLabel(exam, r.code)] : []),
+    r.code,
+    round(r.score ?? 0, 2),
+    round(r.max ?? 0, 2),
+    r.correct?.part1 ?? '',
+    r.correct?.part2 ?? '',
+    r.correct?.part3 ?? '',
+    r.flags?.length || 0,
+    r.source === 'manual' ? 'nhập tay' : 'OMR',
+    fmtDateTime(r.createdAt),
+  ];
 }
 
 export function renderResults(root, ctx) {
@@ -306,11 +452,14 @@ export function renderResults(root, ctx) {
   const exam = examById(state.activeExamId) || state.exams[0];
   let currentExam = exam;
   let search = '';
+  let filterSubject = '';
+  let filterClass = '';
+  let filterRoom = '';
 
   const head = el('div', { class: 'page-head' });
   const select = el('select', { class: 'select' }, ...state.exams.map((e) => el('option', { value: e.id, text: e.name })));
   select.value = exam.id;
-  const searchInput = el('input', { type: 'search', class: 'search', placeholder: 'Tìm SBD, tên, mã đề…', autocomplete: 'off' });
+  const searchInput = el('input', { type: 'search', class: 'search', placeholder: 'Tìm SBD, tên, lớp, phòng, mã đề…', autocomplete: 'off' });
 
   const actions = el('div', { class: 'btn-row' });
   actions.append(
@@ -323,9 +472,11 @@ export function renderResults(root, ctx) {
     el('button', {
       type: 'button',
       class: 'btn btn-primary',
-      html: icon('download', 17) + '<span>Tải bảng điểm (CSV)</span>',
-      onclick: () => exportResults(currentExam),
+      html: icon('download', 17) + '<span>Xuất Excel</span>',
+      title: 'Xuất Excel, tự phân loại theo môn, lớp và phòng thi',
+      onclick: () => exportExcel(currentExam),
     }),
+    el('button', { type: 'button', class: 'btn', text: 'CSV', title: 'Tải bảng điểm CSV', onclick: () => exportResults(currentExam) }),
     el('button', { type: 'button', class: 'btn', text: 'Tổng hợp điểm', onclick: () => ctx.go('stats') }),
     el('button', {
       type: 'button',
@@ -351,32 +502,82 @@ export function renderResults(root, ctx) {
     actions
   );
 
+  const subjectSel = el('select', { class: 'select', 'aria-label': 'Lọc theo môn' });
+  const classSel = el('select', { class: 'select', 'aria-label': 'Lọc theo lớp' });
+  const roomSel = el('select', { class: 'select', 'aria-label': 'Lọc theo phòng thi' });
+  const subjectField = el('label', { class: 'filter-field' }, el('span', { class: 'field-label', text: 'Môn' }), subjectSel);
+  const classField = el('label', { class: 'filter-field' }, el('span', { class: 'field-label', text: 'Lớp' }), classSel);
+  const roomField = el('label', { class: 'filter-field' }, el('span', { class: 'field-label', text: 'Phòng' }), roomSel);
+  const filterRow = el('div', { class: 'results-filters' }, subjectField, classField, roomField);
+
   const picker = el('div', { class: 'card toolbar' });
-  picker.append(el('span', { class: 'field-label', text: 'Kỳ thi' }), select, searchInput);
+  picker.append(el('span', { class: 'field-label', text: 'Kỳ thi' }), select, searchInput, filterRow);
 
   const summaryHost = el('div', { class: 'chips' });
   const tableHost = el('div', { class: 'table-wrap' });
   const card = el('section', { class: 'card' });
   card.append(summaryHost, tableHost);
 
+  function fillOptions(sel, allLabel, values) {
+    const cur = sel.value;
+    sel.replaceChildren(
+      el('option', { value: '', text: allLabel }),
+      ...values.map((v) => el('option', { value: v, text: v }))
+    );
+    sel.value = values.includes(cur) ? cur : '';
+    return sel.value;
+  }
+
   function draw() {
     const all = resultsFor(currentExam.id);
-    const list = all
-      .filter((r) => {
+    const showSubject = !!currentExam.central;
+
+    const withInfo = all.map((r) => ({ r, info: studentInfo(r), subject: subjectLabel(currentExam, r.code) }));
+    const sortVi = (a, b) => a.localeCompare(b, 'vi', { numeric: true });
+    const subjectOptions = [...new Set(withInfo.map((x) => x.subject).filter(Boolean))].sort(sortVi);
+    const classOptions = [...new Set(withInfo.map((x) => x.info.className).filter(Boolean))].sort(sortVi);
+    const roomOptions = [...new Set(withInfo.map((x) => x.info.room).filter(Boolean))].sort(sortVi);
+
+    filterSubject = fillOptions(subjectSel, 'Tất cả môn', subjectOptions);
+    filterClass = fillOptions(classSel, 'Tất cả lớp', classOptions);
+    filterRoom = fillOptions(roomSel, 'Tất cả phòng', roomOptions);
+    subjectField.hidden = !showSubject || !subjectOptions.length;
+    classField.hidden = !classOptions.length;
+    roomField.hidden = !roomOptions.length;
+    filterRow.hidden = subjectField.hidden && classField.hidden && roomField.hidden;
+
+    const list = withInfo
+      .filter(({ r, info, subject }) => {
+        if (filterSubject && subject !== filterSubject) return false;
+        if (filterClass && info.className !== filterClass) return false;
+        if (filterRoom && info.room !== filterRoom) return false;
         if (!search) return true;
         const q = search.toLowerCase();
-        return `${r.sbd} ${r.name} ${r.code}`.toLowerCase().includes(q);
+        return `${r.sbd} ${r.name} ${info.name} ${r.code} ${info.className} ${info.room} ${subject}`.toLowerCase().includes(q);
       })
-      .sort((a, b) => String(a.sbd || '').localeCompare(String(b.sbd || ''), 'vi', { numeric: true }));
+      .map((x) => x.r)
+      .sort(bySbd);
 
     const scored = all.filter((r) => Number(r.max) > 0);
     const mean = scored.length ? scored.reduce((a, r) => a + Number(r.score), 0) / scored.length : NaN;
-    summaryHost.replaceChildren(
-      el('span', { class: 'chip', text: `${all.length} bài` }),
-      Number.isFinite(mean) ? el('span', { class: 'chip chip-strong', text: `TB ${fmtNum(mean, 2)}` }) : null,
-      el('span', { class: 'chip', text: `${(currentExam.codes || []).length} mã đề` }),
-      el('span', { class: 'chip', text: `tối đa ${fmtNum(totalMax(currentExam), 0)} điểm` })
-    );
+    const maxes = [...new Set(scored.map((r) => Number(r.max)))].sort((a, b) => a - b);
+    const maxText = maxes.length
+      ? maxes.length === 1
+        ? `tối đa ${fmtNum(maxes[0], 0)} điểm`
+        : `tối đa ${fmtNum(maxes[0], 0)}–${fmtNum(maxes[maxes.length - 1], 0)} điểm`
+      : null;
+
+    const chips = [el('span', { class: 'chip', text: `${all.length} bài` })];
+    if (list.length !== all.length) chips.push(el('span', { class: 'chip', text: `đang xem ${list.length}` }));
+    if (Number.isFinite(mean)) chips.push(el('span', { class: 'chip chip-strong', text: `TB ${fmtNum(mean, 2)}` }));
+    if (showSubject) {
+      const subjCount = new Set(all.map((r) => subjectOfCode(r.code)).filter(Boolean)).size;
+      chips.push(el('span', { class: 'chip', text: `${subjCount} môn · ${(currentExam.codes || []).length} mã đề` }));
+    } else {
+      chips.push(el('span', { class: 'chip', text: `${(currentExam.codes || []).length} mã đề` }));
+    }
+    if (maxText) chips.push(el('span', { class: 'chip', text: maxText }));
+    summaryHost.replaceChildren(...chips);
 
     tableHost.replaceChildren();
     if (!all.length) {
@@ -390,34 +591,39 @@ export function renderResults(root, ctx) {
       return;
     }
     if (!list.length) {
-      tableHost.append(emptyState({ title: 'Không tìm thấy', message: 'Thử từ khoá khác.' }));
+      tableHost.append(emptyState({ title: 'Không tìm thấy', message: 'Thử từ khoá hoặc bộ lọc khác.' }));
       return;
     }
 
+    const headers = [
+      'SBD', 'Họ và tên', 'Lớp', 'Phòng',
+      ...(showSubject ? ['Môn'] : []),
+      'Mã đề', 'Điểm', 'I', 'II', 'III', 'Cảnh báo', 'Thời gian', '',
+    ];
     const table = el('table', { class: 'table results-table' });
-    table.append(
-      el(
-        'thead',
-        {},
-        el('tr', {}, ['SBD', 'Họ và tên', 'Mã đề', 'Điểm', 'I', 'II', 'III', 'Cảnh báo', 'Thời gian', ''].map((h) => el('th', { text: h })))
-      )
-    );
+    table.append(el('thead', {}, el('tr', {}, headers.map((h) => el('th', { text: h })))));
+
     const tbody = el('tbody');
     for (const r of list) {
+      const stu = studentInfo(r);
+      const s = sectionsForCode(currentExam, r.code);
+      const totals = partTotals(r, s);
       const tr = el('tr', { class: 'clickable' });
       tr.addEventListener('click', () => openDetail(currentExam, r, ctx));
       tr.append(el('td', { class: 'mono', text: r.sbd || '—' }));
-      tr.append(el('td', {}, el('strong', { text: r.name || '—' })));
+      tr.append(el('td', {}, el('strong', { text: stu.name || '—' })));
+      tr.append(el('td', { text: stu.className || '—' }));
+      tr.append(el('td', { text: stu.room || '—' }));
+      if (showSubject) tr.append(el('td', { text: subjectLabel(currentExam, r.code) || '—' }));
       tr.append(el('td', { class: 'mono', text: r.code || '—' }));
 
       const scoreCell = el('td', {});
       scoreCell.append(el('span', { class: `score-chip ${scoreTone(r.score, r.max)}`, text: fmtNum(r.score, 2) }));
       tr.append(scoreCell);
 
-      const s = currentExam.sections;
-      tr.append(el('td', { class: 'mono', text: r.correct ? `${r.correct.part1}/${s.part1.count}` : '—' }));
-      tr.append(el('td', { class: 'mono', text: r.correct ? `${r.correct.part2}/${s.part2.count * s.part2.ideas}` : '—' }));
-      tr.append(el('td', { class: 'mono', text: r.correct ? `${r.correct.part3}/${s.part3.count}` : '—' }));
+      tr.append(el('td', { class: 'mono', text: r.correct ? `${r.correct.part1}/${totals.p1}` : '—' }));
+      tr.append(el('td', { class: 'mono', text: r.correct ? `${r.correct.part2}/${totals.p2}` : '—' }));
+      tr.append(el('td', { class: 'mono', text: r.correct ? `${r.correct.part3}/${totals.p3}` : '—' }));
       tr.append(
         el(
           'td',
@@ -470,42 +676,64 @@ export function renderResults(root, ctx) {
   }
 
   function exportResults(ex) {
-    const list = resultsFor(ex.id)
-      .slice()
-      .sort((a, b) => String(a.sbd || '').localeCompare(String(b.sbd || ''), 'vi', { numeric: true }));
+    const list = resultsFor(ex.id).slice().sort(bySbd);
     if (!list.length) {
       toast('Chưa có bài để xuất', 'warn');
       return;
     }
-    const rows = [
-      ['SBD', 'Họ và tên', 'Mã đề', 'Điểm', 'Điểm tối đa', 'Phần I đúng', 'Phần II ý đúng', 'Phần III đúng', 'Cảnh báo', 'Nguồn', 'Thời gian'],
-    ];
-    for (const r of list) {
-      rows.push([
-        r.sbd,
-        r.name,
-        r.code,
-        round(r.score ?? 0, 2),
-        round(r.max ?? 0, 2),
-        r.correct?.part1 ?? '',
-        r.correct?.part2 ?? '',
-        r.correct?.part3 ?? '',
-        r.flags?.length || 0,
-        r.source === 'manual' ? 'nhập tay' : 'OMR',
-        fmtDateTime(r.createdAt),
-      ]);
-    }
+    const showSubject = !!ex.central;
+    const rows = [resultHeader(showSubject), ...list.map((r) => resultRow(r, ex, showSubject))];
     downloadText(`ket-qua-${safeName(ex.name)}.csv`, toCSV(rows));
     toast(`Đã xuất ${list.length} bài ra CSV (mở bằng Excel)`, 'ok');
   }
 
+  function exportExcel(ex) {
+    const all = resultsFor(ex.id).slice().sort(bySbd);
+    if (!all.length) {
+      toast('Chưa có bài để xuất', 'warn');
+      return;
+    }
+    const showSubject = !!ex.central;
+    const sheets = [{ name: 'Bảng điểm', rows: [resultHeader(showSubject), ...all.map((r) => resultRow(r, ex, showSubject))] }];
+    const addGroup = (prefix, keyFn, withSubjectCol) => {
+      for (const [key, list] of groupBy(all, keyFn)) {
+        sheets.push({
+          name: `${prefix}${key}`,
+          rows: [resultHeader(withSubjectCol), ...list.map((r) => resultRow(r, ex, withSubjectCol))],
+        });
+      }
+    };
+    if (showSubject) addGroup('', (r) => subjectLabel(ex, r.code), false);
+    addGroup('Lớp ', (r) => studentInfo(r).className, showSubject);
+    addGroup('Phòng ', (r) => studentInfo(r).room, showSubject);
+
+    const bytes = writeXlsx(sheets);
+    downloadBlob(`bang-diem-${safeName(ex.name)}.xlsx`, new Blob([bytes], { type: XLSX_MIME }));
+    toast(`Đã xuất Excel: ${all.length} bài · ${sheets.length} sheet (phân loại theo môn, lớp, phòng)`, 'ok');
+  }
+
   select.addEventListener('change', async () => {
     currentExam = examById(select.value) || exam;
+    filterSubject = '';
+    filterClass = '';
+    filterRoom = '';
     await setActiveExam(currentExam.id);
     draw();
   });
   searchInput.addEventListener('input', () => {
     search = searchInput.value.trim();
+    draw();
+  });
+  subjectSel.addEventListener('change', () => {
+    filterSubject = subjectSel.value;
+    draw();
+  });
+  classSel.addEventListener('change', () => {
+    filterClass = classSel.value;
+    draw();
+  });
+  roomSel.addEventListener('change', () => {
+    filterRoom = roomSel.value;
     draw();
   });
 

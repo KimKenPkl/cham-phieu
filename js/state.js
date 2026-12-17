@@ -176,21 +176,66 @@ export async function deleteStudent(id) {
   notify();
 }
 
+/**
+ * Nhập danh sách học sinh. Có SBD thì cập nhật bản ghi cũ (upsert theo SBD),
+ * không nhân đôi danh bạ. Trả về số bản ghi đã thêm/cập nhật.
+ */
 export async function importStudents(rows) {
-  const clean = rows
-    .map((r) => ({
-      id: uid('stu'),
-      name: String(r.name || '').trim(),
-      sbd: String(r.sbd || '').trim(),
-      className: String(r.className || '').trim(),
-      updatedAt: new Date().toISOString(),
-    }))
-    .filter((r) => r.name || r.sbd);
+  const now = new Date().toISOString();
+  const bySbd = new Map();
+  const byId = new Map();
+  for (const s of state.students) {
+    byId.set(s.id, s);
+    if (s.sbd) bySbd.set(String(s.sbd), s);
+  }
+  const pending = new Map();
+  let added = 0;
+  let updated = 0;
+  let skipped = 0;
+
+  for (const r of rows || []) {
+    const name = String(r.name || '').trim();
+    const sbd = String(r.sbd || '').trim();
+    const className = String(r.className || '').trim();
+    const room = String(r.room ?? '').trim();
+    if (!name && !sbd) continue;
+
+    const existing = sbd ? bySbd.get(sbd) : null;
+    if (existing) {
+      const cur = pending.get(existing.id) || { ...existing };
+      const next = {
+        ...cur,
+        name: name || cur.name || '',
+        sbd,
+        className: className || cur.className || '',
+        room: room || cur.room || '',
+      };
+      if (next.name === cur.name && next.className === cur.className && next.room === cur.room) {
+        skipped += 1;
+        continue;
+      }
+      next.updatedAt = now;
+      if (!pending.has(existing.id)) updated += 1;
+      pending.set(existing.id, next);
+    } else {
+      const rec = { id: uid('stu'), name, sbd, className, room, updatedAt: now };
+      if (sbd) bySbd.set(sbd, rec);
+      byId.set(rec.id, rec);
+      pending.set(rec.id, rec);
+      added += 1;
+    }
+  }
+
+  const clean = [...pending.values()];
   if (clean.length) await dbBulkPut(STORES.students, clean);
-  state.students.push(...clean);
+  for (const rec of clean) {
+    const i = state.students.findIndex((s) => s.id === rec.id);
+    if (i >= 0) state.students[i] = rec;
+    else state.students.push(rec);
+  }
   state.students.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'vi'));
   notify();
-  return clean.length;
+  return { added, updated, skipped, total: added + updated };
 }
 
 export async function saveSettings(patch) {

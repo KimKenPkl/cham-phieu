@@ -6,12 +6,14 @@
  */
 
 const CACHE_PREFIX = `kim-grade:${new URL(self.registration.scope).pathname}:`;
-const VERSION = `${CACHE_PREFIX}v1`;
+const VERSION = `${CACHE_PREFIX}v4`;
 const SHELL = [
   './',
   './index.html',
   './manifest.webmanifest',
   './css/app.css',
+  './assets/phieu-goc-bgddt-2025.pdf',
+  './assets/phieu-goc-bgddt-2025.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
@@ -26,6 +28,7 @@ const SHELL = [
   './js/zip.js',
   './js/xlsx.js',
   './js/key-import.js',
+  './js/student-import.js',
   './js/csv.js',
   './js/backup.js',
   './js/raster.js',

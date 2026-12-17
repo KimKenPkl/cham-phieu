@@ -8,6 +8,11 @@
  */
 
 export const DEFAULT_SECTIONS = Object.freeze({
+  'bgd-2025': Object.freeze({
+    part1: Object.freeze({ count: 18, pointsEach: 0.25 }),
+    part2: Object.freeze({ count: 4, ideas: 4, points: Object.freeze([0.1, 0.25, 0.5, 1]) }),
+    part3: Object.freeze({ count: 6, pointsEach: 0.25, digits: 4 }),
+  }),
   '3part': Object.freeze({
     part1: Object.freeze({ count: 18, pointsEach: 0.25 }),
     part2: Object.freeze({ count: 4, ideas: 4, points: Object.freeze([0.1, 0.25, 0.5, 1]) }),
@@ -81,8 +86,62 @@ export function answerMatches(expected, given, tolerance = 0) {
   return false;
 }
 
-export function totalMax(exam) {
-  const s = exam.sections;
+/**
+ * Bộ cấu trúc phần của một mã đề. Chế độ chấm tập trung (Limited) cho mỗi mã
+ * một số câu khác nhau — lưu ở exam.codeSections[code] = { part1, part2, part3 }
+ * (số câu dùng của từng phần, tính từ câu 1). Không có thì dùng exam.sections.
+ */
+export function sectionsForCode(exam, code) {
+  const base = exam?.sections;
+  if (!base) return base;
+  const cs = code != null ? exam.codeSections?.[String(code)] : null;
+  if (!cs) return base;
+  const countOf = (part) => {
+    const raw = typeof cs[part] === 'object' && cs[part] !== null ? cs[part].count : cs[part];
+    const num = Number(raw);
+    if (!Number.isFinite(num)) return base[part].count;
+    return Math.max(0, Math.min(base[part].count, Math.floor(num)));
+  };
+  return {
+    ...base,
+    part1: { ...base.part1, count: countOf('part1') },
+    part2: { ...base.part2, count: countOf('part2'), ideas: base.part2.ideas || 4 },
+    part3: { ...base.part3, count: countOf('part3') },
+  };
+}
+
+/**
+ * Độ lệch số thứ tự câu (0-based) để hiển thị đúng số câu trên phiếu.
+ * Chấm tập trung dùng phiếu gốc BGDĐT 2025 với số câu cố định: Phần II bắt
+ * đầu từ câu 41, Phần III từ câu 49 dù mã đề dùng ít câu hơn.
+ */
+export function sectionOffsets(exam, code = '') {
+  const s = sectionsForCode(exam, code);
+  if (exam?.central) {
+    return {
+      part1: 0,
+      part2: exam.sections.part1.count,
+      part3: exam.sections.part1.count + exam.sections.part2.count,
+    };
+  }
+  return { part1: 0, part2: s.part1.count, part3: s.part1.count + s.part2.count };
+}
+
+/**
+ * Môn suy ra từ tiền tố mã đề (chấm tập trung): mã 4+ chữ số → 2 chữ số đầu
+ * (VD 0111 → "01"); mã ngắn hơn → chữ số đầu. Rỗng nếu mã không phải số.
+ */
+export function subjectOfCode(code) {
+  const s = String(code ?? '').trim();
+  if (!/^\d+$/.test(s)) return '';
+  if (s.length >= 4) return s.slice(0, 2);
+  if (s.length === 3) return s.slice(0, 1);
+  return '';
+}
+
+/** Điểm tối đa; truyền code để tính theo số câu dùng của mã đó (chấm tập trung). */
+export function totalMax(exam, code = null) {
+  const s = code != null ? sectionsForCode(exam, code) : exam.sections;
   let max = 0;
   max += s.part1.count * s.part1.pointsEach;
   if (s.part2.count) max += s.part2.count * (s.part2.points?.[s.part2.ideas - 1] ?? 0);
@@ -92,12 +151,13 @@ export function totalMax(exam) {
 
 /**
  * Chấm một bài.
- * @param {object} exam  { sections, keys: { [code]: {part1:[], part2:[], part3:[]} }, tolerance }
+ * Câu để trống đáp án trong bảng đáp án (không dùng) không tính vào điểm tối đa.
+ * @param {object} exam  { sections, codeSections?, keys: { [code]: {part1:[], part2:[], part3:[]} }, tolerance }
  * @param {string} code
  * @param {{part1?:string[], part2?:string[][], part3?:string[]}} answers
  */
 export function gradeResult(exam, code, answers) {
-  const s = exam.sections;
+  const s = sectionsForCode(exam, code);
   const key = exam.keys?.[code] ?? {};
   const tolerance = Number(exam.tolerance) || 0;
   const detail = { part1: [], part2: [], part3: [] };
@@ -109,11 +169,14 @@ export function gradeResult(exam, code, answers) {
   for (let q = 0; q < s.part1.count; q += 1) {
     const expected = String(k1[q] ?? '').trim().toUpperCase();
     const got = String(answers.part1?.[q] ?? '').trim().toUpperCase();
-    const ok = expected ? answerMatches(expected, got, tolerance) : false;
-    const points = ok ? s.part1.pointsEach : 0;
+    if (!expected) {
+      detail.part1.push({ q, expected, got, ok: false, points: 0, skipped: true });
+      continue;
+    }
+    const points = answerMatches(expected, got, tolerance) ? s.part1.pointsEach : 0;
     total += points;
     max += s.part1.pointsEach;
-    detail.part1.push({ q, expected, got, ok, points: round(points) });
+    detail.part1.push({ q, expected, got, ok: points > 0, points: round(points) });
   }
 
   // ----- Phần II -----
@@ -121,6 +184,10 @@ export function gradeResult(exam, code, answers) {
   for (let q = 0; q < s.part2.count; q += 1) {
     const expected = String(k2[q] ?? '');
     const got = (answers.part2?.[q] ?? []).map((x) => String(x ?? '').trim());
+    if (!expected.trim()) {
+      detail.part2.push({ q, expected: '', got: got.join(''), hit: 0, points: 0, ideas: [], skipped: true });
+      continue;
+    }
     let hit = 0;
     const ideas = [];
     for (let i = 0; i < s.part2.ideas; i += 1) {
@@ -141,11 +208,14 @@ export function gradeResult(exam, code, answers) {
   for (let q = 0; q < s.part3.count; q += 1) {
     const expected = String(k3[q] ?? '').trim();
     const got = String(answers.part3?.[q] ?? '').trim();
-    const ok = expected ? answerMatches(expected, got, tolerance) : false;
-    const points = ok ? s.part3.pointsEach : 0;
+    if (!expected) {
+      detail.part3.push({ q, expected, got, ok: false, points: 0, skipped: true });
+      continue;
+    }
+    const points = answerMatches(expected, got, tolerance) ? s.part3.pointsEach : 0;
     total += points;
     max += s.part3.pointsEach;
-    detail.part3.push({ q, expected, got, ok, points: round(points) });
+    detail.part3.push({ q, expected, got, ok: points > 0, points: round(points) });
   }
 
   return {
@@ -183,36 +253,41 @@ export function summarize(exam, results) {
     buckets[i].count += 1;
   }
 
+  // Số câu tối đa của từng phần trên toàn bộ mã đề có bài.
+  const sectionsOf = list.map((r) => sectionsForCode(exam, r.code));
+  const maxCount = (part) =>
+    sectionsOf.reduce((m, s) => Math.max(m, s[part]?.count || 0), exam.sections[part].count);
+
   const perQuestion = [];
-  const s = exam.sections;
-  for (let q = 0; q < s.part1.count; q += 1) {
+  for (let q = 0; q < maxCount('part1'); q += 1) {
     let ok = 0;
     let total = 0;
     for (const r of list) {
       const d = r.detail?.part1?.[q];
-      if (!d) continue;
+      if (!d || d.skipped) continue;
       total += 1;
       if (d.ok) ok += 1;
     }
     perQuestion.push({ section: 'I', q: q + 1, ok, total, rate: total ? ok / total : 0 });
   }
-  for (let q = 0; q < s.part2.count; q += 1) {
+  for (let q = 0; q < maxCount('part2'); q += 1) {
     let ok = 0;
     let total = 0;
     for (const r of list) {
       const d = r.detail?.part2?.[q];
-      if (!d) continue;
+      if (!d || d.skipped) continue;
       total += 1;
-      if (d.hit === s.part2.ideas) ok += 1;
+      const ideas = sectionsForCode(exam, r.code).part2.ideas || 4;
+      if (d.hit === ideas) ok += 1;
     }
     perQuestion.push({ section: 'II', q: q + 1, ok, total, rate: total ? ok / total : 0 });
   }
-  for (let q = 0; q < s.part3.count; q += 1) {
+  for (let q = 0; q < maxCount('part3'); q += 1) {
     let ok = 0;
     let total = 0;
     for (const r of list) {
       const d = r.detail?.part3?.[q];
-      if (!d) continue;
+      if (!d || d.skipped) continue;
       total += 1;
       if (d.ok) ok += 1;
     }

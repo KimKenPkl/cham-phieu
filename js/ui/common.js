@@ -75,6 +75,7 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 21h16"/>',
   upload: '<path d="M12 21V9"/><path d="m7 14 5-5 5 5"/><path d="M4 3h16"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   trash: '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v5M14 11v5"/>',
   print: '<path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 17h12v4H6z"/>',
   edit: '<path d="M4 20h4L20 8l-4-4L4 16z"/><path d="m14 6 4 4"/>',
@@ -114,6 +115,8 @@ export function toast(message, tone = 'info', ms = 3200) {
 // ------------------------------------------------------------------ modal
 
 let activeModal = null;
+let nativeModal = null;
+let modalSequence = 0;
 
 function onKeydown(event) {
   if (event.key === 'Escape' && activeModal) {
@@ -123,6 +126,11 @@ function onKeydown(event) {
 }
 
 export function closeModal() {
+  if (nativeModal?.open) {
+    nativeModal.close();
+    nativeModal = null;
+    return;
+  }
   if (!activeModal) return;
   const { overlay } = activeModal;
   overlay.classList.remove('show');
@@ -135,17 +143,21 @@ export function closeModal() {
 }
 
 /**
- * @param {{title?:string, subtitle?:string, body:Node|string, footer?:Node, wide?:boolean, onClose?:Function}} opts
+ * @param {{title?:string, subtitle?:string, body:Node|string, footer?:Node, wide?:boolean, onClose?:Function, native?:boolean, className?:string}} opts
  */
 export function openModal(opts) {
   closeModal();
   const root = document.getElementById('modal-root');
   const overlay = el('div', { class: 'modal-overlay' });
-  const card = el('div', { class: `modal${opts.wide ? ' modal-wide' : ''}`, role: 'dialog', 'aria-modal': 'true' });
+  const titleId = `modal-title-${++modalSequence}`;
+  const card = el(opts.native ? 'dialog' : 'div', {
+    class: `modal${opts.wide ? ' modal-wide' : ''}${opts.className ? ` ${opts.className}` : ''}`,
+    role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': opts.title ? titleId : undefined,
+  });
 
   const head = el('div', { class: 'modal-head' });
   const titles = el('div', { class: 'modal-titles' });
-  if (opts.title) titles.append(el('h2', { class: 'modal-title', text: opts.title }));
+  if (opts.title) titles.append(el('h2', { id: titleId, class: 'modal-title', text: opts.title }));
   if (opts.subtitle) titles.append(el('p', { class: 'modal-subtitle', text: opts.subtitle }));
   head.append(titles);
 
@@ -164,6 +176,17 @@ export function openModal(opts) {
 
   card.append(head, body);
   if (opts.footer) card.append(el('div', { class: 'modal-footer' }, opts.footer));
+  if (opts.native) {
+    card.addEventListener('close', () => {
+      if (nativeModal === card) nativeModal = null;
+      card.remove();
+      opts.onClose?.();
+    }, { once: true });
+    root.append(card);
+    card.showModal();
+    nativeModal = card;
+    return { card, body, close: () => card.close() };
+  }
 
   overlay.append(card);
   overlay.addEventListener('click', (e) => {

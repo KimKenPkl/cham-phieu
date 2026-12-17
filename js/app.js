@@ -16,7 +16,7 @@ import { renderBackup } from './ui/backup.js';
 
 const ROUTES = [
   { id: 'dashboard', label: 'Bắt đầu', icon: 'dashboard', render: renderDashboard },
-  { id: 'exams', label: 'Đáp án', icon: 'exam', render: renderExams },
+  { id: 'exams', label: 'Kiểm tra', icon: 'exam', render: renderExams },
   { id: 'scan', label: 'Chấm bài', icon: 'scan', render: renderScan },
   { id: 'results', label: 'Bảng điểm', icon: 'results', render: renderResults },
   { id: 'stats', label: 'Thống kê', icon: 'stats', render: renderStats },
@@ -122,10 +122,7 @@ function ctxFor(routeId) {
       render(parseHash(), { force: true });
     },
     openExamEditor(examId = null, sheetKind) {
-      openExamEditor(examId, (saved) => {
-        if (saved && !examId) location.hash = '#/scan';
-        else render(parseHash(), { force: true });
-      }, sheetKind);
+      openExamEditor(examId, () => render(parseHash(), { force: true }), sheetKind);
     },
     route: routeId,
   };
@@ -219,18 +216,7 @@ function buildShell(root) {
   });
   const topActions = el('div', { class: 'topbar-actions' });
   topActions.append(
-    installBtn,
-    el('button', {
-      type: 'button',
-      class: 'icon-btn',
-      title: 'Tạo kỳ thi nhanh',
-      'aria-label': 'Tạo kỳ thi nhanh',
-      html: icon('plus', 19),
-      onclick: () => {
-        location.hash = '#/exams';
-        openExamEditor(null, () => render(parseHash(), { force: true }));
-      },
-    })
+    installBtn
   );
   topbar.append(topBrand, topActions);
   syncInstallButton();

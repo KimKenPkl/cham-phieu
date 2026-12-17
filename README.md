@@ -4,9 +4,9 @@
 
 **[Tải KIM Grade cho Android (.apk)](https://github.com/KimKenPkl/cham-phieu/releases/download/v1.1.0/kim-grade-1.1.apk)** — Android 8.0 trở lên. Có thể dùng web nếu không muốn cài.
 
-**[Mở KIM Grade](https://kimkenpkl.github.io/kim-grade/)** → **Tạo kỳ thi** → chọn loại phiếu và nhập Excel SmartTest / YoungMix (`.xlsx`) hoặc nhập đáp án bằng tay → **Tạo và đi chấm** → **Bảng điểm** để tải CSV hoặc xem tổng hợp.
+**[Mở KIM Grade](https://kimkenpkl.github.io/kim-grade/)** → **Kiểm tra** → **Tạo bài mới** (dấu +) → chọn loại phiếu và nhập Excel SmartTest / YoungMix (`.xlsx`) hoặc nhập đáp án bằng tay → lưu đáp án → **Chấm bài** → **Bảng điểm** để tải Excel/CSV hoặc xem tổng hợp.
 
-File Excel chỉ cung cấp đáp án, không mang theo thang điểm. Hãy kiểm tra cấu trúc đề và thang điểm của loại phiếu trước khi chấm. Để chấm qua ảnh, dùng phiếu in từ KIM Grade.
+File Excel chỉ cung cấp đáp án, không mang theo thang điểm. Hãy kiểm tra cấu trúc đề và thang điểm của loại phiếu trước khi chấm. Để chấm qua ảnh, dùng phiếu in từ KIM Grade. Có nhu cầu chấm tập trung nhiều môn, nhiều mã đề, nhiều phòng? Bật **Chấm tập trung (Limited)** khi tạo bài — xem mục 4.
 
 Chấm phiếu trắc nghiệm **ngay trong trình duyệt** — mở web là dùng, không đăng nhập, không máy chủ, không giới hạn lượt chấm.
 
@@ -66,6 +66,17 @@ Mẹo để đọc chính xác: nền sáng đều, chụp từ trên xuống th
 
 ## 4. Các loại phiếu
 
+### Chấm tập trung (Limited)
+
+Dành cho trường/tổ chấm nhiều môn trong cùng một đợt: một bài duy nhất chứa mọi mã đề của mọi môn, không giới hạn số mã đề hay số môn.
+
+- Khi tạo bài, bật **Chấm tập trung (Limited)**. Chỉ cần chọn điểm mỗi câu mỗi phần; số câu dùng của từng mã được suy ra từ file đáp án.
+- Dùng phiếu gốc Bộ GDĐT 2025 (`assets/phieu-goc-bgddt-2025.pdf`) tối đa 40/8/6 câu. Mã đề gồm 4 chữ số, **2 chữ số đầu là mã môn** (01, 02…); tên môn có thể đặt tùy chọn trong “Cài đặt bài”.
+- File Excel đáp án tổng hợp có bảng dọc: cột đầu là `Câu\Mã đề`, các mã đề nằm ngang. Câu 1–40 thuộc Phần I, 41–48 Phần II, 49–56 Phần III. **Không xoá số thứ tự câu**, câu không dùng để trắng — KIM Grade tự tính số câu thực dùng của từng mã và bỏ qua câu trống khi chấm.
+- Danh sách học sinh (DSHS) có thêm cột **Phòng thi** và **Lớp**; nhập CSV/Excel, tự cập nhật theo SBD (không nhân đôi bản ghi).
+- Màn **Chấm bài** cho chọn cả thư mục ảnh scan để chấm hàng loạt; bật **Tự lưu ảnh đọc được** để lưu ngay các bài đủ điều kiện.
+- **Bảng điểm** và **Thống kê** lọc theo Môn / Lớp / Phòng; nút **Xuất Excel** tự phân loại thành các sheet theo môn, lớp, phòng thi.
+
 **Phiếu 3 phần** — 10 điểm:
 
 | Phần | Số câu | Thang điểm |
@@ -107,7 +118,7 @@ Giới hạn đã biết: không đồng bộ nhiều máy; không đọc chữ 
 git clone https://github.com/KimKenPkl/cham-phieu.git
 cd cham-phieu
 npm run serve          # http://127.0.0.1:5173
-npm test               # 14 test layout / chấm điểm / OMR / ZIP
+npm test               # 22 test layout / chấm điểm / OMR / ZIP / XLSX / nhập DSHS
 ```
 
 Không cần `npm install` — không có dependency.
@@ -126,11 +137,17 @@ js/omr.js             Otsu, connected components, homography, đọc bong bóng
 js/grader.js          thang điểm 3 phần, đáp án đồng nghĩa, dung sai
 js/state.js           API IndexedDB + trạng thái ứng dụng
 js/store.js           wrapper IndexedDB
+js/key-import.js      nhập đáp án SmartTest/YoungMix và bảng Câu\Mã đề (Limited)
+js/student-import.js  đọc bảng DSHS (Họ tên, SBD, Phòng thi, Lớp)
+js/xlsx.js            đọc/ghi Excel .xlsx thuần JS (không SheetJS)
 js/zip.js             ZIP store + giải nén thuần JS
 js/csv.js             CSV RFC 4180 kèm BOM cho Excel
 js/backup.js          xuất/khôi phục ZIP có SHA-256
 js/ui/*.js            từng màn hình
-tests/run.mjs         14 test không cần trình duyệt
+assets/               phiếu gốc Bộ GDĐT 2025 (PDF + ảnh xem trước)
+tests/run.mjs         22 test không cần trình duyệt
+tests/exam-flow.py    Playwright: tạo bài, nhập đáp án, quét ảnh
+tests/limited-flow.py Playwright: luồng chấm tập trung (Limited)
 scripts/serve.mjs     máy chủ tĩnh để chạy thử
 ```
 

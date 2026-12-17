@@ -1,10 +1,7 @@
 import { el, icon, openModal, closeModal } from './common.js';
 import { state, examById, resultsFor } from '../state.js';
 import { openTemplateGallery } from './templates.js';
-
-/* Trang chủ dạng menu: nền tối, sáu hàng trắng bo tròn, icon tròn đen,
-   chữ xanh, mũi tên cam. Chỉ dùng cho màn Tổng quan — CSS tách riêng
-   trong app.css (khối "Trang chủ dạng menu"). */
+import { renderExams } from './exams.js';
 
 const chevron = (size = 22) =>
   `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>`;
@@ -63,14 +60,14 @@ function openInfo(ctx) {
   openModal({ title: 'Thông tin & công cụ', subtitle: 'Mẫu phiếu, học sinh, sao lưu', body });
 }
 
-export function renderDashboard(root, ctx) {
+function openDashboardMenu(ctx) {
   const exam = examById(state.activeExamId) || state.exams[0];
   const saved = exam ? resultsFor(exam.id).length : 0;
 
   const row = (iconName, label, hint, action) =>
     el(
       'button',
-      { type: 'button', class: 'dash-row', onclick: action },
+      { type: 'button', class: 'dash-row', onclick: () => { closeModal(); action(); } },
       el('span', { class: 'dash-ico', html: icon(iconName, 24) }),
       el(
         'span',
@@ -81,7 +78,7 @@ export function renderDashboard(root, ctx) {
       el('span', { class: 'dash-chev', html: chevron(22) })
     );
 
-  root.append(
+  const body =
     el(
       'section',
       { class: 'dash-home' },
@@ -103,7 +100,6 @@ export function renderDashboard(root, ctx) {
       el(
         'div',
         { class: 'dash-list' },
-        row('exam', 'Đáp án', 'Tạo kỳ thi, nhập đáp án từ Excel hoặc bằng tay', () => ctx.go('exams')),
         row('check', 'Chấm bài', 'Chụp phiếu bằng camera rồi kiểm tra và lưu điểm', () => ctx.go('scan')),
         row('camera', 'Quét ảnh', 'Đọc ảnh phiếu có sẵn trong máy', goPhotos),
         row('results', 'Xem lại', `${saved} bài đã lưu — sửa, xuất CSV`, () => ctx.go('results')),
@@ -111,6 +107,14 @@ export function renderDashboard(root, ctx) {
         row('info', 'Thông tin', 'Phiếu in, học sinh, sao lưu dữ liệu', () => openInfo(ctx))
       ),
       el('p', { class: 'dash-foot', text: 'copyright@kimkenpkl' })
-    )
-  );
+    );
+  openModal({ title: 'Menu', body });
+}
+
+export function renderDashboard(root, ctx) {
+  renderExams(root, ctx, el('button', {
+    type: 'button', class: 'kg-menu', 'aria-label': 'Menu',
+    html: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>',
+    onclick: () => openDashboardMenu(ctx),
+  }));
 }

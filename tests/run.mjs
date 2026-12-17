@@ -4,9 +4,14 @@ import {
   answerMatches,
   cloneSections,
   gradeResult,
+  sectionOffsets,
+  sectionsForCode,
+  subjectOfCode,
   summarize,
   totalMax,
 } from '../js/grader.js';
+import { writeXlsx, readXlsx } from '../js/xlsx.js';
+import { parseStudentTable, STUDENT_TEMPLATE_ROWS } from '../js/student-import.js';
 import { zipStore, unzipStore, crc32 } from '../js/zip.js';
 import { renderSheetImage } from '../js/raster.js';
 import { decodeSheet } from '../js/omr.js';
@@ -268,7 +273,139 @@ test('OMR báo lỗi rõ khi ảnh trắng không có ô định vị', () => {
   assert.throws(() => decodeSheet(blank, sheet), /ô đen định vị/);
 });
 
-const { importAnswerKeys } = await import('../js/key-import.js');
+const { importAnswerKeys, importCentralKeys } = await import('../js/key-import.js');
+
+function centralMatrix(codes = ['0111', '0212', '0312', '0401']) {
+  const shape = {
+    '0111': [18, 4, 6],
+    '0212': [24, 4, 0],
+    '0312': [12, 2, 6],
+    '0401': [40, 0, 0],
+  };
+  const header = ['Câu\\Mã đề', ...codes];
+  const rows = [];
+  for (let q = 1; q <= 56; q += 1) {
+    const row = [q];
+    for (const c of codes) {
+      const [n1, n2, n3] = shape[c];
+      let v = '';
+      if (q <= 40) v = q <= n1 ? 'ABCD'[(q - 1) % 4] : '';
+      else if (q <= 48) v = q - 40 <= n2 ? ['ĐSĐS', 'SĐĐS', 'ĐĐSS', 'SSĐĐ'][(q - 41) % 4] : '';
+      else v = q - 48 <= n3 ? String(q - 48) : '';
+      row.push(v);
+    }
+    rows.push(row);
+  }
+  return { header, rows };
+}
+
+test('chấm tập trung: nhập bảng Câu\\Mã đề, suy ra số câu dùng từng mã', () => {
+  const { header, rows } = centralMatrix();
+  const res = importCentralKeys([[['Ghi chú'], ['Đáp án chế độ tổng hợp']], [header, ...rows]]);
+  assert.deepEqual(res.codes, ['0111', '0212', '0312', '0401']);
+  assert.deepEqual(res.codeSections['0111'], { part1: 18, part2: 4, part3: 6 });
+  assert.deepEqual(res.codeSections['0212'], { part1: 24, part2: 4, part3: 0 });
+  assert.deepEqual(res.codeSections['0312'], { part1: 12, part2: 2, part3: 6 });
+  assert.deepEqual(res.codeSections['0401'], { part1: 40, part2: 0, part3: 0 });
+  assert.equal(res.keys['0111'].part1.length, 18);
+  assert.equal(res.keys['0111'].part2.length, 4);
+  assert.equal(res.keys['0111'].part2[0], 'ĐSĐS');
+  assert.equal(res.keys['0111'].part3[5], '6');
+  assert.equal(res.keys['0401'].part1.length, 40);
+  assert.equal(res.keys['0401'].part2.length, 0);
+  assert.throws(
+    () => importCentralKeys([[['Câu\\Mã đề', '0199'], [41, 'ĐS']]]),
+    /cần 4 ký tự Đ\/S/
+  );
+});
+
+test('mã đề: môn suy từ 2 chữ số đầu, cấu trúc câu theo mã và vị trí câu trên phiếu', () => {
+  const exam = {
+    central: true,
+    sections: {
+      part1: { count: 40, pointsEach: 0.25 },
+      part2: { count: 8, ideas: 4, points: [0.1, 0.25, 0.5, 1] },
+      part3: { count: 6, pointsEach: 0.25, digits: 4 },
+    },
+    codeSections: { '0312': { part1: 12, part2: 2, part3: 6 }, '0111': { part1: 18, part2: 4, part3: 6 } },
+  };
+  assert.equal(subjectOfCode('0111'), '01');
+  assert.equal(subjectOfCode('0312'), '03');
+  assert.equal(subjectOfCode('101'), '1');
+  assert.equal(subjectOfCode('abc'), '');
+  const s = sectionsForCode(exam, '0312');
+  assert.equal(s.part1.count, 12);
+  assert.equal(s.part2.count, 2);
+  assert.equal(s.part3.count, 6);
+  assert.equal(sectionsForCode(exam, '9999').part1.count, 40);
+  assert.deepEqual(sectionOffsets(exam, '0312'), { part1: 0, part2: 40, part3: 48 });
+  const plain = { sections: cloneSections('3part'), codeSections: { 101: { part1: 10, part2: 2, part3: 1 } } };
+  assert.deepEqual(sectionOffsets(plain, '101'), { part1: 0, part2: 10, part3: 12 });
+});
+
+test('chấm tập trung: câu để trắng trong đáp án không tính vào điểm tối đa', () => {
+  const { header, rows } = centralMatrix(['0111', '0212', '0312', '0401']);
+  const imported = importCentralKeys([[header, ...rows]]);
+  const exam = {
+    id: 'central',
+    central: true,
+    sections: {
+      part1: { count: 40, pointsEach: 0.25 },
+      part2: { count: 8, ideas: 4, points: [0.1, 0.25, 0.5, 1] },
+      part3: { count: 6, pointsEach: 0.25, digits: 4 },
+    },
+    codeSections: imported.codeSections,
+    keys: imported.keys,
+  };
+  assert.equal(totalMax(exam, '0111'), 10);
+  assert.equal(totalMax(exam, '0212'), 10);
+  assert.equal(totalMax(exam, '0312'), 6.5);
+  assert.equal(totalMax(exam, '0401'), 10);
+
+  const answersFor = (code) => ({
+    part1: imported.keys[code].part1.slice(),
+    part2: imported.keys[code].part2.map((x) => [...x]),
+    part3: imported.keys[code].part3.slice(),
+  });
+  const g = gradeResult(exam, '0312', answersFor('0312'));
+  assert.equal(g.max, 6.5);
+  assert.equal(g.score, 6.5);
+  assert.equal(g.detail.part1.length, 12);
+  assert.equal(g.detail.part2.length, 2);
+  assert.equal(g.detail.part3.length, 6);
+  assert.equal(g.detail.part1.some((x) => x.skipped), false);
+
+  const gAll = gradeResult(exam, '0401', answersFor('0401'));
+  assert.equal(gAll.score, 10);
+  assert.equal(gAll.max, 10);
+  assert.equal(gAll.detail.part2.length, 0);
+});
+
+test('DSHS: đọc bảng có tiêu đề (giữ SBD 8 số) và bảng không tiêu đề', () => {
+  const withHeader = parseStudentTable([
+    ['STT', 'Name', 'SBD', 'Phòng thi', 'Lớp'],
+    [1, 'Nguyễn Văn A', '01200001', 11, '11A3'],
+    [2, 'Trần Thị B', '01200002', '12', '11A4'],
+  ]);
+  assert.equal(withHeader.hasHeader, true);
+  assert.equal(withHeader.data.length, 2);
+  assert.deepEqual(withHeader.data[0], { name: 'Nguyễn Văn A', sbd: '01200001', className: '11A3', room: '11' });
+
+  const alias = parseStudentTable([
+    ['Họ và tên', 'Số báo danh', 'Lớp', 'Phòng'],
+    ['Lê Văn C', 12000003, '11A3', 12],
+  ]);
+  assert.equal(alias.hasHeader, true);
+  assert.deepEqual(alias.data[0], { name: 'Lê Văn C', sbd: '12000003', className: '11A3', room: '12' });
+
+  const bare = parseStudentTable([['Lê Văn D', '01200004', '11A5', '13']]);
+  assert.equal(bare.hasHeader, false);
+  assert.deepEqual(bare.data[0], { name: 'Lê Văn D', sbd: '01200004', className: '11A5', room: '13' });
+
+  const tpl = parseStudentTable(STUDENT_TEMPLATE_ROWS);
+  assert.equal(tpl.data.length, 3);
+  assert.equal(tpl.data[0].room, '11');
+});
 
 test('Nhập bảng ngang SmartTest/YoungMix, giữ mã có số 0 đầu', () => {
   const nums = (n) => Array.from({ length: n }, (_, i) => String(i + 1));
@@ -299,6 +436,36 @@ test('OMR đọc phiếu 12/4/6 và chấm đúng thang 10', () => {
   assert.equal(result.code, '101');
   assert.equal(gradeResult(exam, result.code, result.answers).score, 10);
 });
+
+// ---------------------------------------------------------------- XLSX roundtrip
+
+try {
+  const sheets = [
+    {
+      name: 'Bảng điểm',
+      rows: [
+        ['SBD', 'Họ và tên', 'Lớp', 'Phòng thi', 'Điểm'],
+        ['00123456', 'Nguyễn & <An>', '12A1', '11', 9.25],
+        ['01020304', 'Trần B', '', '12', 8],
+      ],
+    },
+    { name: 'Lớp 12A1', rows: [['SBD', 'Điểm'], ['00123456', 9.25]] },
+    { name: 'Lớp 12A1', rows: [['Tên sheet trùng được tự đổi']] },
+  ];
+  const back = await readXlsx(writeXlsx(sheets));
+  assert.equal(back.length, 3);
+  assert.deepEqual(back[0][0], ['SBD', 'Họ và tên', 'Lớp', 'Phòng thi', 'Điểm']);
+  assert.equal(back[0][1][0], '00123456');
+  assert.equal(back[0][1][1], 'Nguyễn & <An>');
+  assert.equal(back[0][1][4], '9.25');
+  assert.equal(back[1][1][0], '00123456');
+  assert.equal(back[2][0][0], 'Tên sheet trùng được tự đổi');
+  passed += 1;
+  console.log('ok    writeXlsx tạo tệp Excel đọc lại được (roundtrip, tiếng Việt, tên sheet trùng)');
+} catch (err) {
+  failures.push({ name: 'writeXlsx roundtrip', err });
+  console.log('FAIL  writeXlsx roundtrip\n      ' + err.message);
+}
 
 // ---------------------------------------------------------------- summary
 

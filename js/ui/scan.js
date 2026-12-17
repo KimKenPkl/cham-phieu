@@ -1,8 +1,8 @@
 import { el, icon, openModal, closeModal, confirmDialog, toast, emptyState, fmtNum } from './common.js';
-import { state, examById, studentBySbd, upsertResult, savePhoto, setActiveExam, uid } from '../state.js';
+import { state, examById, studentBySbd, upsertResult, savePhoto, removePhoto, setActiveExam, uid } from '../state.js';
 import { buildSheet, sheetBadge } from '../layout.js';
 import { decodeSheet } from '../omr.js';
-import { gradeResult, totalMax } from '../grader.js';
+import { gradeResult, totalMax, sectionsForCode, sectionOffsets, subjectOfCode } from '../grader.js';
 import { createAnswerForm } from './answer-form.js';
 import { openLiveCamera } from './live-camera.js';
 
@@ -11,6 +11,7 @@ let busy = false;
 let queueHost = null;
 let progressHost = null;
 let rootRef = null;
+let autoSaveToggle = null;
 
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 
@@ -23,6 +24,22 @@ function revokeQueue() {
 function resetQueue() {
   revokeQueue();
   queue = [];
+}
+
+/** Tên môn suy từ tiền tố mã đề (chấm tập trung); rỗng nếu không có. */
+function subjectName(exam, code) {
+  const prefix = subjectOfCode(code);
+  if (!prefix) return '';
+  return exam?.subjectNames?.[prefix] || `Môn ${prefix}`;
+}
+
+/** Cảnh báo OMR còn nằm trong số câu dùng của mã đề. */
+function flagsForCode(exam, decoded, code) {
+  const s = sectionsForCode(exam, code);
+  return (decoded?.flags || []).filter((f) => {
+    const [part, index] = String(f.key).split('|');
+    return !Object.hasOwn(s, part) || Number(index) < s[part].count;
+  });
 }
 
 function loadViaImage(file) {
@@ -81,6 +98,7 @@ async function decodeFile(file, exam) {
   const blob = await new Promise((resolve) => preview.toBlob(resolve, 'image/jpeg', 0.72));
 
   const decoded = decodeSheet(imageData, buildSheet(exam.sheetKind), { maxWidth: 1200 });
+  decoded.flags = flagsForCode(exam, decoded, decoded.code);
 
   return {
     previewBlob: blob,
@@ -91,22 +109,116 @@ async function decodeFile(file, exam) {
   };
 }
 
-function sectionQuestionNo(exam, key) {
+function sectionQuestionNo(exam, key, code = '') {
   const [sec, q] = String(key).split('|');
   const n = Number(q);
+  const off = sectionOffsets(exam, code);
   if (sec === 'part1') return String(n + 1);
-  if (sec === 'part2') return String(exam.sections.part1.count + n + 1);
-  if (sec === 'part3') return String(exam.sections.part1.count + exam.sections.part2.count + n + 1);
+  if (sec === 'part2') return String(off.part2 + n + 1);
+  if (sec === 'part3') return String(off.part3 + n + 1);
   if (sec === 'sbd') return `SBD cột ${n + 1}`;
   if (sec === 'code') return `Mã đề cột ${n + 1}`;
   return `${sec} ${q}`;
 }
 
-function flagText(exam, f) {
-  const q = sectionQuestionNo(exam, f.key);
+function flagText(exam, f, code = '') {
+  const q = sectionQuestionNo(exam, f.key, code);
   if (f.type === 'double') return `${q}: tô 2 ô (${f.chosen}/${f.other})`;
   if (f.type === 'faint') return `${q}: ô tô mờ`;
   return `${q}: cần soát`;
+}
+
+/**
+ * Lưu một bài từ hàng đợi (ảnh OMR hoặc nhập tay). Dùng chung cho nút
+ * "Lưu & bài tiếp" trong hộp soát và luồng tự lưu khi quét hàng loạt.
+ */
+async function persistResult(exam, item, { sbd, code, answers, source }) {
+  const key = exam.keys?.[code];
+  const graded = key ? gradeResult(exam, code, answers) : null;
+  const student = studentBySbd(sbd);
+  const existing = state.results.find((r) => r.examId === exam.id && String(r.sbd) === String(sbd));
+
+  let photoId = null;
+  if (item.previewBlob) {
+    const photo = await savePhoto({
+      examId: exam.id,
+      sbd,
+      blob: item.previewBlob,
+      w: item.width,
+      h: item.height,
+      mime: 'image/jpeg',
+      createdAt: new Date().toISOString(),
+    });
+    photoId = photo.id;
+  }
+
+  await upsertResult({
+    examId: exam.id,
+    sbd,
+    name: student?.name || '',
+    className: student?.className || '',
+    room: student?.room || '',
+    code,
+    answers,
+    score: graded ? graded.score : 0,
+    max: graded ? graded.max : totalMax(exam, code),
+    detail: graded ? graded.detail : null,
+    correct: graded ? graded.correct : null,
+    flags: item.decoded?.flags || [],
+    photoId,
+    source: source || (item.file ? 'omr' : 'manual'),
+    note: key ? '' : 'Chưa có đáp án cho mã đề này',
+  });
+
+  if (existing?.photoId && existing.photoId !== photoId) {
+    // Ảnh cũ không còn dùng: dọn để không phình dữ liệu
+    try {
+      await removePhoto(existing.photoId);
+    } catch {
+      /* bỏ qua */
+    }
+  }
+
+  return { graded, replaced: !!existing, key };
+}
+
+/**
+ * Quét hàng loạt: ảnh đọc được đủ SBD + mã đề có đáp án thì lưu ngay,
+ * không bắt người dùng bấm "Soát" từng ảnh.
+ */
+async function tryAutoSave(exam, item) {
+  if (item.saved) return false;
+  const d = item.decoded;
+  if (!d) return false;
+  const sbd = String(d.sbd || '').trim();
+  const code = String(d.code || '').trim();
+  if (!sbd || !code) return false;
+  if (!exam.keys?.[code]) return false;
+  if (String(sbd).length < 4) return false;
+
+  const dup = queue.find((x) => x !== item && x.saved && x.savedSbd === sbd);
+  if (dup) {
+    item.duplicateOf = dup.file?.name || 'khác';
+    return false;
+  }
+
+  try {
+    const { graded, replaced } = await persistResult(exam, item, {
+      sbd,
+      code,
+      answers: d.answers || { part1: [], part2: [], part3: [] },
+      source: 'omr',
+    });
+    item.saved = true;
+    item.autoSaved = true;
+    item.savedSbd = sbd;
+    item.replaced = replaced;
+    item.score = graded?.score;
+    return true;
+  } catch (err) {
+    item.saveError = err?.message || String(err);
+    return false;
+  }
 }
 
 function openReview(item) {
@@ -137,27 +249,76 @@ function openReview(item) {
     value: decoded.code || exam.codes?.[0] || '',
     placeholder: exam.codes?.[0] || '101',
   });
+  const codeHint = el('p', { class: 'muted small', hidden: true });
   const studentNote = el('p', { class: 'muted small' });
   const scoreBox = el('div', { class: 'score-preview' });
+  const flagTitle = el('h4', { class: 'flag-title' });
   const flagList = el('div', { class: 'flag-list' });
+  const formHost = el('div', {});
 
-  const form = createAnswerForm({
-    sections: exam.sections,
-    answers: decoded.answers,
-    key: exam.keys?.[decoded.code],
-    flags: decoded.flags,
-    onChange: () => updateScore(),
-  });
+  let builtCode = null;
+  let form = null;
+
+  function currentFlags() {
+    return flagsForCode(exam, decoded, codeInput.value.trim());
+  }
+
+  function renderFlags() {
+    const code = codeInput.value.trim();
+    const flags = currentFlags();
+    flagTitle.textContent = flags.length ? `Cần soát ${flags.length} chỗ` : 'Không có cảnh báo';
+    flagList.replaceChildren();
+    for (const f of flags) {
+      flagList.append(
+        el('button', {
+          type: 'button',
+          class: 'flag-chip',
+          text: flagText(exam, f, code),
+          onclick: () => form?.focusFlag(f.key),
+        })
+      );
+    }
+  }
+
+  function buildForm(code) {
+    const sections = sectionsForCode(exam, code);
+    const answers = form ? form.getAnswers() : decoded.answers || {};
+    form = createAnswerForm({
+      sections,
+      answers,
+      key: exam.keys?.[code] || null,
+      flags: currentFlags(),
+      onChange: () => updateScore(),
+      base: sectionOffsets(exam, code),
+    });
+    formHost.replaceChildren(form.root);
+    builtCode = code;
+  }
 
   function refreshStudent() {
     const sbd = sbdInput.value.trim();
     const student = sbd ? studentBySbd(sbd) : null;
     studentNote.textContent = student
-      ? `Khớp danh bạ: ${student.name}${student.className ? ` · ${student.className}` : ''}`
+      ? `Khớp danh bạ: ${student.name}${student.className ? ` · ${student.className}` : ''}${student.room ? ` · Phòng ${student.room}` : ''}`
       : sbd
         ? 'Không có trong danh bạ — vẫn lưu bình thường.'
         : 'Chưa nhập SBD.';
     studentNote.classList.toggle('ok', !!student);
+  }
+
+  function refreshCodeHint() {
+    const code = codeInput.value.trim();
+    if (!exam.central) {
+      codeHint.hidden = true;
+      codeHint.textContent = '';
+      return;
+    }
+    codeHint.hidden = false;
+    const s = sectionsForCode(exam, code);
+    const subj = subjectName(exam, code);
+    codeHint.textContent = exam.keys?.[code]
+      ? `${subj || `Mã ${code}`} · dùng ${s.part1.count}/${s.part2.count}/${s.part3.count} câu`
+      : `${subj || `Mã ${code}`} · chưa có đáp án cho mã này`;
   }
 
   function updateScore() {
@@ -180,9 +341,17 @@ function openReview(item) {
     );
   }
 
+  function onCodeChanged() {
+    const code = codeInput.value.trim();
+    if (code !== builtCode) buildForm(code);
+    renderFlags();
+    refreshCodeHint();
+    updateScore();
+  }
+
   sbdInput.addEventListener('input', refreshStudent);
-  codeInput.addEventListener('change', updateScore);
-  codeInput.addEventListener('input', updateScore);
+  codeInput.addEventListener('input', onCodeChanged);
+  codeInput.addEventListener('change', onCodeChanged);
 
   // Ảnh + cảnh báo
   const left = el('div', { class: 'review-left' });
@@ -192,27 +361,15 @@ function openReview(item) {
     left.append(el('div', { class: 'review-photo placeholder', html: icon('edit', 28) + '<span>Nhập tay</span>' }));
   }
   left.append(el('p', { class: 'photo-note', text: 'Ảnh chỉ lưu trên máy này, không gửi lên máy chủ nào.' }));
-
-  const flags = (decoded.flags || []).filter((f) => ['part1', 'part2', 'part3'].includes(String(f.key).split('|')[0]));
-  left.append(el('h4', { class: 'flag-title', text: flags.length ? `Cần soát ${flags.length} chỗ` : 'Không có cảnh báo' }));
-  if (flags.length) {
-    for (const f of flags) {
-      flagList.append(
-        el('button', {
-          type: 'button',
-          class: 'flag-chip',
-          text: flagText(exam, f),
-          onclick: () => form.focusFlag(f.key),
-        })
-      );
-    }
-    left.append(flagList);
-  }
+  left.append(flagTitle, flagList);
 
   const right = el('div', { class: 'review-right' });
   const meta = el('div', { class: 'form-grid cols-2' });
-  meta.append(el('label', { class: 'field' }, el('span', { class: 'field-label', text: 'Số báo danh' }), sbdInput), el('label', { class: 'field' }, el('span', { class: 'field-label', text: 'Mã đề' }), codeInput));
-  right.append(meta, studentNote, scoreBox, form.root);
+  meta.append(
+    el('label', { class: 'field' }, el('span', { class: 'field-label', text: 'Số báo danh' }), sbdInput),
+    el('label', { class: 'field' }, el('span', { class: 'field-label', text: 'Mã đề' }), codeInput)
+  );
+  right.append(meta, codeHint, studentNote, scoreBox, formHost);
 
   const body = el('div', { class: 'review' }, left, right);
 
@@ -243,9 +400,6 @@ function openReview(item) {
       }
       const code = codeInput.value.trim();
       const answers = form.getAnswers();
-      const key = exam.keys?.[code];
-      const graded = key ? gradeResult(exam, code, answers) : null;
-      const student = studentBySbd(sbd);
 
       const existing = state.results.find((r) => r.examId === exam.id && String(r.sbd) === String(sbd));
       if (existing) {
@@ -258,47 +412,17 @@ function openReview(item) {
         if (!ok) return;
       }
 
-      let photoId = null;
-      if (item.previewBlob) {
-        const photo = await savePhoto({
-          examId: exam.id,
-          sbd,
-          blob: item.previewBlob,
-          w: item.width,
-          h: item.height,
-          mime: 'image/jpeg',
-          createdAt: new Date().toISOString(),
-        });
-        photoId = photo.id;
+      let saved;
+      try {
+        saved = await persistResult(exam, item, { sbd, code, answers, source: item.file ? 'omr' : 'manual' });
+      } catch (err) {
+        toast(err?.message || 'Không lưu được bài', 'warn');
+        return;
       }
-
-      await upsertResult({
-        examId: exam.id,
-        sbd,
-        name: student?.name || '',
-        code,
-        answers,
-        score: graded ? graded.score : 0,
-        max: graded ? graded.max : totalMax(exam),
-        detail: graded ? graded.detail : null,
-        correct: graded ? graded.correct : null,
-        flags: decoded.flags || [],
-        photoId,
-        source: item.file ? 'omr' : 'manual',
-        note: key ? '' : 'Chưa có đáp án cho mã đề này',
-      });
-
-      if (existing?.photoId && existing.photoId !== photoId) {
-        // Ảnh cũ không còn dùng: dọn để không phình dữ liệu
-        try {
-          const { removePhoto } = await import('../state.js');
-          await removePhoto(existing.photoId);
-        } catch {
-          /* bỏ qua */
-        }
-      }
+      const graded = saved.graded;
 
       item.saved = true;
+      item.savedSbd = sbd;
       closeModal();
       renderQueue();
       toast(`Đã lưu SBD ${sbd}${graded ? ` · ${fmtNum(graded.score, 2)} điểm` : ''}`, 'ok');
@@ -310,6 +434,10 @@ function openReview(item) {
 
   footer.append(leftBtns, saveBtn);
 
+  const initialCode = codeInput.value.trim();
+  buildForm(initialCode);
+  renderFlags();
+  refreshCodeHint();
   refreshStudent();
   updateScore();
 
@@ -343,6 +471,7 @@ function renderProgress() {
 
 function renderQueue() {
   if (!queueHost) return;
+  const exam = examById(state.activeExamId);
   queueHost.replaceChildren();
   renderProgress();
 
@@ -361,19 +490,36 @@ function renderQueue() {
     if (item.status === 'pending') title.append(el('strong', { text: `Ảnh ${index + 1}` }), el('span', { class: 'muted', text: item.file?.name || '' }));
     else if (item.status === 'busy') title.append(el('strong', { text: 'Đang đọc…' }));
     else if (item.status === 'ready') {
-      const d = item.decoded;
-      title.append(el('strong', { text: d?.sbd ? `SBD ${d.sbd}` : 'Chưa đọc được SBD' }));
-      title.append(el('span', { class: 'muted', text: d?.code ? ` · mã ${d.code}` : '' }));
-      if (item.saved) title.append(el('span', { class: 'pill pill-teal', text: 'đã lưu' }));
-      else if (d?.flags?.length) title.append(el('span', { class: 'pill pill-amber', text: `${d.flags.length} cảnh báo` }));
+      const d = item.decoded || {};
+      title.append(el('strong', { text: d.sbd ? `SBD ${d.sbd}` : 'Chưa đọc được SBD' }));
+      title.append(el('span', { class: 'muted', text: d.code ? ` · mã ${d.code}` : '' }));
+      if (exam && d.code && (exam.central || exam.subjectNames)) {
+        const subj = subjectName(exam, d.code);
+        if (subj) title.append(el('span', { class: 'muted', text: ` · ${subj}` }));
+      }
+      if (item.saved) title.append(el('span', { class: 'pill pill-teal', text: item.autoSaved ? 'tự lưu' : 'đã lưu' }));
+      else if (item.duplicateOf) title.append(el('span', { class: 'pill pill-amber', text: 'trùng SBD' }));
+      else if (d.flags?.length) title.append(el('span', { class: 'pill pill-amber', text: `${d.flags.length} cảnh báo` }));
     } else if (item.status === 'error') {
       title.append(el('strong', { class: 'danger-text', text: 'Không đọc được' }));
       main.append(el('p', { class: 'error-text', text: item.error }));
     }
 
     main.prepend(title);
-    if (item.status === 'ready' && !item.saved) {
-      main.append(el('p', { class: 'muted small', text: 'Bấm “Soát” để kiểm tra và lưu.' }));
+
+    if (item.status === 'ready') {
+      const stu = item.decoded?.sbd ? studentBySbd(item.decoded.sbd) : null;
+      if (stu && (stu.name || stu.className || stu.room)) {
+        const info = [stu.name, stu.className, stu.room ? `Phòng ${stu.room}` : ''].filter(Boolean).join(' · ');
+        main.append(el('p', { class: 'muted small', text: info }));
+      }
+      if (item.duplicateOf) {
+        main.append(el('p', { class: 'muted small', text: `Trùng SBD với ảnh ${item.duplicateOf}. Bấm “Soát” để kiểm tra.` }));
+      } else if (item.saveError) {
+        main.append(el('p', { class: 'error-text', text: `Chưa lưu được: ${item.saveError}` }));
+      } else if (!item.saved) {
+        main.append(el('p', { class: 'muted small', text: 'Bấm “Soát” để kiểm tra và lưu.' }));
+      }
     }
 
     const actions = el('div', { class: 'queue-actions' });
@@ -429,6 +575,7 @@ async function processQueue() {
   if (!exam) return;
   busy = true;
   const snapshot = exam.id;
+  let autoSaved = 0;
 
   for (const item of queue) {
     if (item.status !== 'pending') continue;
@@ -442,6 +589,7 @@ async function processQueue() {
       const res = await decodeFile(item.file, exam);
       Object.assign(item, res);
       item.status = 'ready';
+      if (autoSaveToggle?.checked && (await tryAutoSave(exam, item))) autoSaved += 1;
     } catch (err) {
       item.status = 'error';
       item.error = err?.message || String(err);
@@ -452,6 +600,8 @@ async function processQueue() {
 
   busy = false;
   renderQueue();
+
+  if (autoSaved > 0) toast(`Đã tự lưu ${autoSaved} bài đọc được`, 'ok');
 
   const modalOpen = !!document.querySelector('.modal-overlay.show');
   const next = queue.find((i) => i.status === 'ready' && !i.saved);
@@ -471,6 +621,8 @@ async function addFiles(files) {
     toast('Không có ảnh hợp lệ (JPG, PNG, WebP)', 'warn');
     return;
   }
+  // Thư mục ảnh: sắp xếp theo tên tệp để thứ tự chấm ổn định.
+  list.sort((a, b) => String(a.webkitRelativePath || a.name || '').localeCompare(String(b.webkitRelativePath || b.name || ''), 'vi', { numeric: true }));
   for (const file of list) queue.push({ id: uid('q'), file, status: 'pending', saved: false });
   renderQueue();
   processQueue();
@@ -516,6 +668,14 @@ export function renderScan(root, ctx) {
     el('button', {
       type: 'button',
       class: 'btn',
+      disabled: !exam,
+      title: 'Chọn cả thư mục ảnh scan (nhiều ảnh) để chấm hàng loạt',
+      html: icon('folder', 18) + '<span>Thư mục ảnh</span>',
+      onclick: () => folderInput.click(),
+    }),
+    el('button', {
+      type: 'button',
+      class: 'btn',
       html: icon('edit', 18) + '<span>Nhập tay</span>',
       disabled: !exam,
       onclick: () => {
@@ -532,33 +692,67 @@ export function renderScan(root, ctx) {
     class: 'page-sub',
     text: photosMode
       ? 'Tải ảnh phiếu đã chụp lên để đọc và chấm.'
-      : 'Dùng mẫu in từ KIM Grade. Chụp đủ bốn góc, kiểm tra thông tin rồi lưu điểm.',
+      : 'Dùng mẫu in từ KIM Grade. Chụp đủ bốn góc, kiểm tra thông tin rồi lưu — hoặc chọn cả thư mục ảnh để chấm hàng loạt.',
   })), actions);
 
   const fileInput = el('input', { type: 'file', accept: 'image/*', multiple: true, style: { display: 'none' } });
+  const folderInput = el('input', {
+    type: 'file',
+    accept: 'image/*',
+    multiple: true,
+    webkitdirectory: true,
+    style: { display: 'none' },
+  });
   const cameraInput = el('input', { type: 'file', accept: 'image/*', capture: 'environment', style: { display: 'none' } });
   fileInput.addEventListener('change', () => {
     addFiles(fileInput.files);
     fileInput.value = '';
+  });
+  folderInput.addEventListener('change', () => {
+    addFiles(folderInput.files);
+    folderInput.value = '';
   });
   cameraInput.addEventListener('change', () => {
     addFiles(cameraInput.files);
     cameraInput.value = '';
   });
 
+  const savedCheck = el('input', { type: 'checkbox', checked: true, 'aria-label': 'Tự lưu ảnh đọc được' });
+  autoSaveToggle = savedCheck;
+  const autoSaveRow = el(
+    'label',
+    { class: 'scan-auto' },
+    savedCheck,
+    el(
+      'span',
+      {},
+      el('strong', { text: 'Tự lưu ảnh đọc được' }),
+      el('small', { class: 'muted', text: 'Ảnh đủ SBD và mã đề có đáp án sẽ được lưu ngay, không cần bấm Soát. Ảnh thiếu SBD hoặc chưa có đáp án vẫn chờ soát.' })
+    )
+  );
+
   const examCard = el('section', { class: 'card exam-picker' });
+  const isCentral = !!exam?.central;
+  const keyCodes = Object.keys(exam?.keys || {});
+  const subjectCount = new Set(keyCodes.map((c) => subjectOfCode(c)).filter(Boolean)).size;
   examCard.append(
     el('div', { class: 'picker-row' }, el('span', { class: 'field-label', text: 'Kỳ thi đang chấm' }), select),
     exam
       ? el(
           'div',
           { class: 'chips' },
-          el('span', { class: 'chip', text: sheetBadge(exam.sheetKind) }),
-          el('span', { class: 'chip', text: `${exam.sections.part1.count + exam.sections.part2.count + exam.sections.part3.count} câu` }),
+          el('span', { class: 'chip', text: isCentral ? 'Chấm tập trung' : sheetBadge(exam.sheetKind) }),
+          el('span', {
+            class: 'chip',
+            text: isCentral
+              ? `${(exam.codes || []).length} mã đề · ${subjectCount} môn`
+              : `${exam.sections.part1.count + exam.sections.part2.count + exam.sections.part3.count} câu`,
+          }),
           el('span', { class: 'chip', text: `${(exam.codes || []).length} mã đề` }),
-          Object.keys(exam.keys || {}).length ? null : el('span', { class: 'chip chip-warn', text: 'chưa có đáp án' })
+          keyCodes.length ? null : el('span', { class: 'chip chip-warn', text: 'chưa có đáp án' })
         )
-      : el('p', { class: 'muted', text: 'Chọn kỳ thi để bắt đầu. Chưa có kỳ thi? Vào mục Kỳ thi để tạo.' })
+      : el('p', { class: 'muted', text: 'Chọn kỳ thi để bắt đầu. Chưa có kỳ thi? Vào mục Kỳ thi để tạo.' }),
+    autoSaveRow
   );
 
   select.addEventListener('change', async () => {
@@ -580,7 +774,7 @@ export function renderScan(root, ctx) {
     ctx.refresh();
   });
 
-  root.append(head, fileInput, cameraInput, examCard);
+  root.append(head, fileInput, folderInput, cameraInput, examCard);
   if (exam) root.append(el('a', { class: 'btn', href: '#/results', text: 'Xem bảng điểm đã lưu' }));
 
   if (!state.exams.length) {
@@ -600,7 +794,7 @@ export function renderScan(root, ctx) {
   dropzone.append(
     el('div', { class: 'drop-icon', html: icon('scan', 30) }),
     el('strong', { text: 'Kéo ảnh vào đây, hoặc bấm để chọn' }),
-    el('span', { class: 'muted', text: 'JPG · PNG · WebP — chụp bằng điện thoại là đủ' })
+    el('span', { class: 'muted', text: 'JPG · PNG · WebP — chụp bằng điện thoại là đủ, hoặc dùng “Thư mục ảnh” để chấm hàng loạt' })
   );
   dropzone.addEventListener('click', () => fileInput.click());
   dropzone.addEventListener('dragover', (e) => {
@@ -650,7 +844,8 @@ export function renderScan(root, ctx) {
         el('li', { text: 'Đặt phiếu trên mặt bàn phẳng, ánh sáng đều, tránh bóng đổ lên 4 ô đen.' }),
         el('li', { text: 'Chụp từ trên xuống, thấy rõ cả 4 ô đen ở bốn góc — đừng cắt góc.' }),
         el('li', { text: 'Tô kín ô bằng bút chì đậm hoặc bút mực; tẩy sạch nếu đổi đáp án.' }),
-        el('li', { text: 'Ảnh nghiêng nhẹ vẫn đọc được; nghiêng quá 20° hoặc cong giấy dễ sai.' })
+        el('li', { text: 'Ảnh nghiêng nhẹ vẫn đọc được; nghiêng quá 20° hoặc cong giấy dễ sai.' }),
+        el('li', { text: 'Ảnh scan cả lớp: đặt tên tệp theo SBD để dễ đối chiếu, dùng “Thư mục ảnh” để chấm hàng loạt.' })
       )
     );
     root.append(tips);

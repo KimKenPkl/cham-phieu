@@ -1,7 +1,24 @@
 import { el, icon, fmtNum, fmtPct, emptyState, toast } from './common.js';
 import { state, examById, resultsFor, setActiveExam, studentBySbd } from '../state.js';
-import { totalMax, round } from '../grader.js';
-import { toCSV, downloadText, safeName } from '../csv.js';
+import { totalMax, round, sectionsForCode, subjectOfCode } from '../grader.js';
+import { downloadBlob, safeName } from '../csv.js';
+import { writeXlsx } from '../xlsx.js';
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+function subjectLabel(exam, code) {
+  const prefix = subjectOfCode(code);
+  if (!prefix) return '';
+  return exam?.subjectNames?.[prefix] || `Môn ${prefix}`;
+}
+
+function studentInfo(r) {
+  const stu = r.sbd ? studentBySbd(r.sbd) : null;
+  return {
+    className: stu?.className || r.className || '',
+    room: stu?.room || r.room || '',
+  };
+}
 
 function statsFor(exam, results) {
   const scored = results.filter((r) => Number(r.max) > 0);
@@ -15,31 +32,37 @@ function statsFor(exam, results) {
   const buckets = Array.from({ length: 10 }, (_, i) => ({ label: `${i}–${i + 1}`, count: 0 }));
   for (const s of scaled) buckets[Math.min(9, Math.max(0, Math.floor(s)))].count += 1;
 
-  const s = exam.sections;
+  // Số câu tối đa từng phần trên các mã đề có bài (chấm tập trung mỗi mã một cỡ).
+  const sectionsOf = new Map(results.map((r) => [r, sectionsForCode(exam, r.code)]));
+  const maxCount = (part) =>
+    [...sectionsOf.values()].reduce((m, s) => Math.max(m, s[part]?.count || 0), exam.sections[part].count);
   const perQuestion = [];
 
-  for (let q = 0; q < s.part1.count; q += 1) {
+  for (let q = 0; q < maxCount('part1'); q += 1) {
     let ok = 0;
     let total = 0;
     for (const r of results) {
       const d = r.detail?.part1?.[q];
-      if (!d) continue;
+      if (!d || d.skipped) continue;
       total += 1;
       if (d.ok) ok += 1;
     }
     perQuestion.push({ section: 'I', no: q + 1, ok, total, rate: total ? ok / total : 0 });
   }
 
-  for (let q = 0; q < s.part2.count; q += 1) {
+  for (let q = 0; q < maxCount('part2'); q += 1) {
     let ok = 0;
     let total = 0;
     let hitSum = 0;
+    let ideaSum = 0;
     for (const r of results) {
       const d = r.detail?.part2?.[q];
-      if (!d) continue;
+      if (!d || d.skipped) continue;
       total += 1;
       hitSum += d.hit || 0;
-      if (d.hit === s.part2.ideas) ok += 1;
+      const ideas = sectionsOf.get(r)?.part2.ideas || 4;
+      ideaSum += ideas;
+      if (d.hit === ideas) ok += 1;
     }
     perQuestion.push({
       section: 'II',
@@ -47,16 +70,16 @@ function statsFor(exam, results) {
       ok,
       total,
       rate: total ? ok / total : 0,
-      partial: total ? hitSum / (total * Math.max(1, s.part2.ideas)) : 0,
+      partial: ideaSum ? hitSum / ideaSum : 0,
     });
   }
 
-  for (let q = 0; q < s.part3.count; q += 1) {
+  for (let q = 0; q < maxCount('part3'); q += 1) {
     let ok = 0;
     let total = 0;
     for (const r of results) {
       const d = r.detail?.part3?.[q];
-      if (!d) continue;
+      if (!d || d.skipped) continue;
       total += 1;
       if (d.ok) ok += 1;
     }
@@ -64,15 +87,20 @@ function statsFor(exam, results) {
   }
 
   const classes = new Map();
+  const rooms = new Map();
   for (const r of results) {
-    const stu = r.sbd ? studentBySbd(r.sbd) : null;
-    const cls = stu?.className || '';
-    if (!cls) continue;
-    if (!classes.has(cls)) classes.set(cls, []);
-    classes.get(cls).push(r);
+    const info = studentInfo(r);
+    if (info.className) {
+      if (!classes.has(info.className)) classes.set(info.className, []);
+      classes.get(info.className).push(r);
+    }
+    if (info.room) {
+      if (!rooms.has(info.room)) rooms.set(info.room, []);
+      rooms.get(info.room).push(r);
+    }
   }
 
-  return { n, mean, median, sd, min: n ? scaled[0] : 0, max: n ? scaled[n - 1] : 0, buckets, perQuestion, scaled, classes };
+  return { n, mean, median, sd, min: n ? scaled[0] : 0, max: n ? scaled[n - 1] : 0, buckets, perQuestion, scaled, classes, rooms };
 }
 
 export function renderStats(root, ctx) {
@@ -91,6 +119,9 @@ export function renderStats(root, ctx) {
 
   let exam = examById(state.activeExamId) || state.exams[0];
   let section = 'I';
+  let filterClass = '';
+  let filterRoom = '';
+  let filterSubject = '';
 
   const head = el('div', { class: 'page-head' });
   const select = el('select', { class: 'select' }, ...state.exams.map((e) => el('option', { value: e.id, text: e.name })));
@@ -101,13 +132,21 @@ export function renderStats(root, ctx) {
     el('button', {
       type: 'button',
       class: 'btn',
-      html: icon('download', 17) + '<span>Xuất CSV</span>',
+      html: icon('download', 17) + '<span>Xuất Excel</span>',
       onclick: () => exportStats(exam),
     })
   );
 
+  const subjectSel = el('select', { class: 'select', 'aria-label': 'Lọc theo môn' });
+  const classSel = el('select', { class: 'select', 'aria-label': 'Lọc theo lớp' });
+  const roomSel = el('select', { class: 'select', 'aria-label': 'Lọc theo phòng thi' });
+  const subjectField = el('label', { class: 'filter-field' }, el('span', { class: 'field-label', text: 'Môn' }), subjectSel);
+  const classField = el('label', { class: 'filter-field' }, el('span', { class: 'field-label', text: 'Lớp' }), classSel);
+  const roomField = el('label', { class: 'filter-field' }, el('span', { class: 'field-label', text: 'Phòng' }), roomSel);
+  const filterRow = el('div', { class: 'results-filters' }, subjectField, classField, roomField);
+
   const picker = el('div', { class: 'card toolbar' });
-  picker.append(el('span', { class: 'field-label', text: 'Kỳ thi' }), select);
+  picker.append(el('span', { class: 'field-label', text: 'Kỳ thi' }), select, filterRow);
 
   const kpiHost = el('div', { class: 'kpi-grid' });
   const body = el('div', { class: 'grid-2' });
@@ -115,6 +154,9 @@ export function renderStats(root, ctx) {
   const hardCard = el('section', { class: 'card' });
   const qCard = el('section', { class: 'card wide-card' });
   const classCard = el('section', { class: 'card' });
+  const roomCard = el('section', { class: 'card' });
+  let classCardRef = classCard;
+  let roomCardRef = roomCard;
 
   body.append(histCard, hardCard);
 
@@ -122,12 +164,70 @@ export function renderStats(root, ctx) {
     return el('div', { class: 'kpi' }, el('div', { class: 'kpi-value', text: value }), el('div', { class: 'kpi-label', text: label }), hint ? el('div', { class: 'kpi-hint', text: hint }) : null);
   }
 
+  function fillOptions(sel, allLabel, values) {
+    const cur = sel.value;
+    sel.replaceChildren(
+      el('option', { value: '', text: allLabel }),
+      ...values.map((v) => el('option', { value: v, text: v }))
+    );
+    sel.value = values.includes(cur) ? cur : '';
+    return sel.value;
+  }
+
+  function filteredResults() {
+    return resultsFor(exam.id).filter((r) => {
+      const info = studentInfo(r);
+      if (filterClass && info.className !== filterClass) return false;
+      if (filterRoom && info.room !== filterRoom) return false;
+      if (filterSubject && subjectLabel(exam, r.code) !== filterSubject) return false;
+      return true;
+    });
+  }
+
+  function compareTable(title, firstHeader, map) {
+    const card = el('section', { class: 'card' });
+    card.hidden = map.size <= 1;
+    if (map.size <= 1) return card;
+    card.append(el('div', { class: 'card-head' }, el('h2', { text: title })));
+    const rows = [...map.entries()]
+      .map(([key, list]) => {
+        const cst = statsFor(exam, list);
+        return { key, n: cst.n, mean: cst.mean, sd: cst.sd };
+      })
+      .sort((a, b) => a.key.localeCompare(b.key, 'vi', { numeric: true }));
+    const table = el('table', { class: 'table' });
+    table.append(el('thead', {}, el('tr', {}, [firstHeader, 'Số bài', 'Trung bình', 'Độ lệch chuẩn'].map((h) => el('th', { text: h })))));
+    const tb = el('tbody');
+    for (const r of rows) {
+      tb.append(el('tr', {}, el('td', { text: r.key }), el('td', { class: 'mono', text: String(r.n) }), el('td', { class: 'mono', text: fmtNum(r.mean, 2) }), el('td', { class: 'mono', text: fmtNum(r.sd, 2) })));
+    }
+    table.append(tb);
+    card.append(el('div', { class: 'table-wrap' }, table));
+    return card;
+  }
+
   function draw() {
-    const results = resultsFor(exam.id);
+    const all = resultsFor(exam.id);
+    const sortVi = (a, b) => a.localeCompare(b, 'vi', { numeric: true });
+    const showSubject = !!exam.central;
+    const subjectOptions = [...new Set(all.map((r) => subjectLabel(exam, r.code)).filter(Boolean))].sort(sortVi);
+    const classOptions = [...new Set(all.map((r) => studentInfo(r).className).filter(Boolean))].sort(sortVi);
+    const roomOptions = [...new Set(all.map((r) => studentInfo(r).room).filter(Boolean))].sort(sortVi);
+
+    filterSubject = fillOptions(subjectSel, 'Tất cả môn', subjectOptions);
+    filterClass = fillOptions(classSel, 'Tất cả lớp', classOptions);
+    filterRoom = fillOptions(roomSel, 'Tất cả phòng', roomOptions);
+    subjectField.hidden = !showSubject || !subjectOptions.length;
+    classField.hidden = !classOptions.length;
+    roomField.hidden = !roomOptions.length;
+    filterRow.hidden = subjectField.hidden && classField.hidden && roomField.hidden;
+
+    const results = filteredResults();
     const st = statsFor(exam, results);
+    const filtered = results.length !== all.length;
 
     kpiHost.replaceChildren(
-      kpi('Bài có điểm', String(st.n), `trên ${results.length} bài đã lưu`),
+      kpi('Bài có điểm', String(st.n), filtered ? `${results.length}/${all.length} bài đang lọc` : `trên ${all.length} bài đã lưu`),
       kpi('Trung bình', st.n ? fmtNum(st.mean, 2) : '—', '/10'),
       kpi('Trung vị', st.n ? fmtNum(st.median, 2) : '—', '/10'),
       kpi('Độ lệch chuẩn', st.n ? fmtNum(st.sd, 2) : '—', 'càng thấp càng đồng đều'),
@@ -151,8 +251,12 @@ export function renderStats(root, ctx) {
         chart.append(col);
       });
       histCard.append(chart);
+      const maxList = [...new Set(results.map((r) => Number(r.max)).filter((n) => n > 0))].sort((a, b) => a - b);
+      const maxText = maxList.length > 1
+        ? `${fmtNum(maxList[0], 1)}–${fmtNum(maxList[maxList.length - 1], 1)}`
+        : `${fmtNum(maxList[0] ?? totalMax(exam), 1)}`;
       histCard.append(
-        el('p', { class: 'table-foot', text: `Điểm tối đa của kỳ: ${fmtNum(totalMax(exam), 1)} · điểm được quy về thang 10 để so sánh.` })
+        el('p', { class: 'table-foot', text: `Điểm tối đa của kỳ: ${maxText} · điểm được quy về thang 10 để so sánh.` })
       );
     }
 
@@ -185,6 +289,10 @@ export function renderStats(root, ctx) {
     // Bảng từng câu
     qCard.replaceChildren();
     const qHead = el('div', { class: 'card-head' }, el('h2', { text: 'Hiệu suất từng câu' }));
+    if (!st.perQuestion.some((q) => q.section === section)) {
+      // Phần đang chọn không còn câu (VD đã lọc theo môn) — về phần đầu tiên còn câu.
+      section = st.perQuestion[0]?.section || section;
+    }
     const tabs = el('div', { class: 'segmented' });
     ['I', 'II', 'III'].forEach((sec) => {
       const count = st.perQuestion.filter((q) => q.section === sec).length;
@@ -229,48 +337,88 @@ export function renderStats(root, ctx) {
       qCard.append(el('div', { class: 'table-wrap' }, table));
     }
 
-    // Theo lớp
-    classCard.replaceChildren();
-    classCard.hidden = st.classes.size <= 1;
-    if (st.classes.size > 1) {
-      classCard.append(el('div', { class: 'card-head' }, el('h2', { text: 'So sánh theo lớp' })));
-      const rowsCls = [...st.classes.entries()]
-        .map(([cls, list]) => {
-          const cst = statsFor(exam, list);
-          return { cls, n: cst.n, mean: cst.mean, sd: cst.sd };
-        })
-        .sort((a, b) => a.cls.localeCompare(b.cls, 'vi'));
-      const table = el('table', { class: 'table' });
-      table.append(el('thead', {}, el('tr', {}, ['Lớp', 'Số bài', 'Trung bình', 'Độ lệch chuẩn'].map((h) => el('th', { text: h })))));
-      const tb = el('tbody');
-      for (const r of rowsCls) {
-        tb.append(el('tr', {}, el('td', { text: r.cls }), el('td', { class: 'mono', text: String(r.n) }), el('td', { class: 'mono', text: fmtNum(r.mean, 2) }), el('td', { class: 'mono', text: fmtNum(r.sd, 2) })));
-      }
-      table.append(tb);
-      classCard.append(el('div', { class: 'table-wrap' }, table));
-    }
+    // Theo lớp / phòng
+    const clsCard = compareTable('So sánh theo lớp', 'Lớp', st.classes);
+    classCardRef.replaceWith(clsCard);
+    classCardRef = clsCard;
+    const rmCard = compareTable('So sánh theo phòng thi', 'Phòng', st.rooms);
+    roomCardRef.replaceWith(rmCard);
+    roomCardRef = rmCard;
   }
 
   function exportStats(ex) {
-    const st = statsFor(ex, resultsFor(ex.id));
-    const rows = [['Phần', 'Câu', 'Số đúng', 'Số bài', 'Tỉ lệ đúng', 'Tỉ lệ ý đúng (phần II)']];
-    for (const q of st.perQuestion) {
-      rows.push([q.section, q.no, q.ok, q.total, round(q.rate * 100, 1), q.partial == null ? '' : round(q.partial * 100, 1)]);
-    }
-    rows.push([]);
-    rows.push(['Tổng hợp', 'Số bài', 'Trung bình', 'Trung vị', 'Độ lệch chuẩn', 'Cao nhất', 'Thấp nhất']);
-    rows.push(['', st.n, round(st.mean, 2), round(st.median, 2), round(st.sd, 2), round(st.max, 2), round(st.min, 2)]);
-    downloadText(`thong-ke-${safeName(ex.name)}.csv`, toCSV(rows));
-    toast('Đã xuất thống kê CSV', 'ok');
+    const results = filteredResults();
+    const st = statsFor(ex, results);
+    const sheets = [
+      {
+        name: 'Tổng hợp',
+        rows: [
+          ['Chỉ số', 'Giá trị'],
+          ['Bài có điểm', st.n],
+          ['Tổng số bài đang lọc', results.length],
+          ['Trung bình (thang 10)', round(st.mean, 2)],
+          ['Trung vị (thang 10)', round(st.median, 2)],
+          ['Độ lệch chuẩn', round(st.sd, 2)],
+          ['Cao nhất', round(st.max, 2)],
+          ['Thấp nhất', round(st.min, 2)],
+          ['Tỉ lệ ≥ 5 (%)', st.n ? round((st.scaled.filter((s) => s >= 5).length / st.n) * 100, 1) : 0],
+          ['Tỉ lệ ≥ 8 (%)', st.n ? round((st.scaled.filter((s) => s >= 8).length / st.n) * 100, 1) : 0],
+          [],
+          ['Lọc', [filterSubject && `Môn: ${filterSubject}`, filterClass && `Lớp: ${filterClass}`, filterRoom && `Phòng: ${filterRoom}`].filter(Boolean).join(' · ') || 'Không lọc'],
+        ],
+      },
+      {
+        name: 'Từng câu',
+        rows: [
+          ['Phần', 'Câu', 'Số đúng', 'Số bài', 'Tỉ lệ đúng (%)', 'Tỉ lệ ý đúng (%)'],
+          ...st.perQuestion.map((q) => [
+            q.section,
+            q.no,
+            q.ok,
+            q.total,
+            round(q.rate * 100, 1),
+            q.partial == null ? '' : round(q.partial * 100, 1),
+          ]),
+        ],
+      },
+    ];
+    const groupRows = (map) =>
+      [...map.entries()]
+        .map(([key, list]) => {
+          const cst = statsFor(ex, list);
+          return [key, cst.n, round(cst.mean, 2), round(cst.sd, 2)];
+        })
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0]), 'vi', { numeric: true }));
+    if (st.rooms.size) sheets.push({ name: 'Theo phòng', rows: [['Phòng', 'Số bài', 'Trung bình', 'Độ lệch chuẩn'], ...groupRows(st.rooms)] });
+    if (st.classes.size) sheets.push({ name: 'Theo lớp', rows: [['Lớp', 'Số bài', 'Trung bình', 'Độ lệch chuẩn'], ...groupRows(st.classes)] });
+
+    const bytes = writeXlsx(sheets);
+    downloadBlob(`thong-ke-${safeName(ex.name)}.xlsx`, new Blob([bytes], { type: XLSX_MIME }));
+    toast('Đã xuất thống kê Excel', 'ok');
   }
 
   select.addEventListener('change', async () => {
     exam = examById(select.value) || exam;
     section = 'I';
+    filterClass = '';
+    filterRoom = '';
+    filterSubject = '';
     await setActiveExam(exam.id);
     draw();
   });
+  subjectSel.addEventListener('change', () => {
+    filterSubject = subjectSel.value;
+    draw();
+  });
+  classSel.addEventListener('change', () => {
+    filterClass = classSel.value;
+    draw();
+  });
+  roomSel.addEventListener('change', () => {
+    filterRoom = roomSel.value;
+    draw();
+  });
 
-  root.append(head, picker, kpiHost, body, qCard, classCard);
+  root.append(head, picker, kpiHost, body, qCard, classCard, roomCard);
   draw();
 }

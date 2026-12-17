@@ -41,6 +41,11 @@ const PART3_CHARS = Object.freeze([...DIGITS, ',']);
 const TF = Object.freeze(['Đ', 'S']);
 
 export const SHEET_KINDS = Object.freeze({
+  'bgd-2025': {
+    label: 'Phiếu gốc Bộ GDĐT 2025 (mã đề 4 số)',
+    short: 'BGD 2025 · 4 số',
+    hint: 'CV 1239 · SBD 8 chữ số · mã đề 4 chữ số · tối đa 40 / 8 / 6 câu',
+  },
   '3part': {
     label: 'Phiếu 3 phần — 18/4/6',
     short: '3 phần',
@@ -69,6 +74,7 @@ export function sheetBadge(kind) {
  */
 export function buildSheet(kind = '3part') {
   if (!Object.hasOwn(SHEET_KINDS, kind)) throw new Error('Loại phiếu không hợp lệ: ' + kind);
+  if (kind === 'bgd-2025') return buildBgd2025();
 
   const bubbles = [];
   const labels = [];
@@ -237,4 +243,42 @@ export function buildSheet(kind = '3part') {
     bubbles,
     labels,
   };
+}
+
+export const BGD_2025_PDF = new URL('../assets/phieu-goc-bgddt-2025.pdf', import.meta.url).href;
+export const BGD_2025_PREVIEW = new URL('../assets/phieu-goc-bgddt-2025.png', import.meta.url).href;
+export const BGD_2025_CAPACITY = Object.freeze({ part1: 40, part2: 8, part3: 6 });
+
+function buildBgd2025() {
+  // Tâm ô lấy từ đường vector trên mặt trước PDF gốc (không vẽ lại phiếu).
+  const mx = (x) => x * PAGE.w / 589.606323;
+  const my = (y) => y * PAGE.h / 841.889771;
+  const markers = [
+    ['tl', 13.597, 10.178], ['tr', 568.489, 9.859],
+    ['br', 568.659, 811.156], ['bl', 13.482, 811.181],
+  ].map(([id, x, y]) => ({
+    id, x0: mx(x), y0: my(y), size: mx(10.743), x: mx(x + 5.3715), y: my(y + 5.3715),
+  }));
+  const bubbles = [];
+  const add = (section, q, slot, char, x, y) =>
+    bubbles.push({ section, q, slot, char, x: mx(x), y: my(y), r: 1.45, sampleScale: 0.76 });
+  const ids = [413.12, 424.46, 435.91, 447.36, 458.82, 470.27, 481.72, 493.06, 515.93, 527.27, 538.68, 550.26];
+  ids.forEach((x, i) => DIGITS.forEach((ch, d) =>
+    add(i < 8 ? 'sbd' : 'code', null, i < 8 ? i : i - 8, ch, x, 96.3 + 16.55 * d)));
+  const choices = [63.98, 87.64, 111.3, 134.69, 197.2, 220.87, 244.53, 267.91, 330.43, 354.09, 377.75, 401.14, 463.66, 487.32, 510.98, 534.37];
+  for (let q = 0; q < 40; q += 1) LETTERS.forEach((ch, i) =>
+    add('part1', q, 0, ch, choices[Math.floor(q / 10) * 4 + i], 309.1 + (q % 10) * 14.18));
+  const tf = [64.18, 87.44, 111.23, 134.92, 196.78, 220.76, 244.26, 267.96, 330.3, 353.85, 377.78, 401.18, 463.24, 486.93, 510.44, 534.37];
+  for (let q = 0; q < 8; q += 1) for (let i = 0; i < 4; i += 1) TF.forEach((ch, j) =>
+    add('part2', q, i, ch, tf[q * 2 + j], 508.5 + i * 14.17));
+  for (let q = 0; q < 6; q += 1) {
+    for (let slot = 0; slot < 4; slot += 1) {
+      const x = 60.92 + q * 85.038 + slot * 14.172;
+      if (slot === 0) add('part3', q, slot, '-', x, 615.6);
+      if (slot === 1 || slot === 2) add('part3', q, slot, ',', x, 631.4);
+      DIGITS.forEach((ch, d) => add('part3', q, slot, ch, x, 647.2 + 15.8 * d));
+    }
+  }
+  const { label, hint } = SHEET_KINDS['bgd-2025'];
+  return { kind: 'bgd-2025', label, hint, markers, bubbles, labels: [], suppressPrintColor: true };
 }

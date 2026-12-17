@@ -87,7 +87,7 @@ try {
     if (-not (Test-Path $src)) { Fail "thiếu tệp web: $file" }
     Copy-Item $src (Join-Path $www $file)
   }
-  foreach ($dir in @('css', 'js', 'icons')) {
+  foreach ($dir in @('css', 'js', 'icons', 'assets')) {
     $src = Join-Path $repo $dir
     if (-not (Test-Path $src)) { Fail "thiếu thư mục web: $dir" }
     Copy-Item $src (Join-Path $www $dir) -Recurse

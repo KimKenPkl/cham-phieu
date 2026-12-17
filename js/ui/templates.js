@@ -1,8 +1,8 @@
 import { el, openModal, closeModal } from './common.js';
-import { SHEET_KINDS } from '../layout.js';
+import { BGD_2025_PDF, BGD_2025_PREVIEW, SHEET_KINDS } from '../layout.js';
 import { sheetSVG, printSheets } from '../render-svg.js';
 
-const ORDER = ['3part', '12-4-6', '120q'];
+const ORDER = ['bgd-2025', '3part', '12-4-6', '120q'];
 
 /**
  * Thư viện mẫu phiếu: xem trước đúng như bản in, in thử, hoặc tạo kỳ thi mới.
@@ -17,13 +17,17 @@ export function openTemplateGallery(ctx) {
     const card = el(
       'div',
       { class: 'tpl-card' },
-      el('div', { class: 'tpl-thumb', html: sheetSVG(kind, { showFooter: false }) }),
+      kind === 'bgd-2025'
+        ? el('div', { class: 'tpl-thumb' }, el('img', { src: BGD_2025_PREVIEW, alt: 'Mặt trước phiếu gốc Bộ GDĐT' }))
+        : el('div', { class: 'tpl-thumb', html: sheetSVG(kind, { showFooter: false }) }),
       el('div', { class: 'tpl-name', text: meta.label }),
       el('div', { class: 'tpl-desc', text: meta.hint }),
       el(
         'div',
         { class: 'tpl-actions' },
-        el('button', {
+        kind === 'bgd-2025' ? el('a', {
+          class: 'btn btn-sm', href: BGD_2025_PDF, target: '_blank', rel: 'noopener noreferrer', text: 'Mở PDF gốc',
+        }) : el('button', {
           type: 'button',
           class: 'btn btn-sm',
           text: 'In thử',
@@ -59,7 +63,7 @@ export function openTemplateGallery(ctx) {
     grid,
     el('p', {
       class: 'muted small',
-      text: 'Đây là các mẫu phiếu của KIM Grade. Nhập được tệp đáp án Excel không có nghĩa là quét được mẫu giấy của phần mềm khác.',
+      text: 'Chọn đúng loại phiếu khi tạo bài. Phiếu gốc Bộ GDĐT và các mẫu KIM Grade dùng bố cục khác nhau.',
     })
   );
 
