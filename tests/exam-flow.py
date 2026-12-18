@@ -29,9 +29,7 @@ with sync_playwright() as playwright:
         expect(form.get_by_label("Loại phiếu")).to_have_value("bgd-2025")
         pdf = form.get_by_role("link", name="Mở PDF phiếu gốc", exact=False).get_attribute("href")
         assert page.request.get(pdf).body().startswith(b"%PDF-")
-        expect(form.get_by_role("link", name="Xem mẫu", exact=False)).to_have_attribute(
-            "href", "https://tnmaker.net/phieu-tltn-2025-bgd/"
-        )
+        expect(form.get_by_role("option", name="Phiếu 3 phần — mã đề 3 số", exact=False)).to_have_count(1)
         form.get_by_label("Tên bài").fill("Hóa lớp 12")
         form.get_by_label("Lớp", exact=True).fill("12A1")
         form.get_by_role("switch", name="Dùng Phần III", exact=True).uncheck()
@@ -68,7 +66,7 @@ with sync_playwright() as playwright:
         expect(editor.get_by_role("group", name="Phần I, câu 1", exact=True).get_by_role("button", name="B")).to_have_attribute("aria-pressed", "true")
         expect(editor.get_by_role("group", name="Câu 19, ý b", exact=True).get_by_role("button", name="S")).to_have_attribute("aria-pressed", "true")
         editor.get_by_role("button", name="0102", exact=True).click()
-        expect(editor.get_by_role("group", name="Phần I, câu 1", exact=True).get_by_role("button", name="C")).to_have_attribute("aria-pressed", "true")
+        expect(editor.get_by_role("group", name="Phần I, câu 1", exact=True).get_by_role("button", name="C", exact=True)).to_have_attribute("aria-pressed", "true")
         page.keyboard.press("Escape")
         expect(editor).to_be_hidden()
         page.get_by_text("Thao tác", exact=True).click()

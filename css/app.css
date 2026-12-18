@@ -1607,6 +1607,51 @@ select {
   color: var(--teal-dark);
 }
 
+.key-cell.kg-p3-cell {
+  padding-right: 3px;
+}
+
+.key-cell.waived {
+  border-color: var(--green);
+  background: var(--green-soft);
+}
+
+.kg-tick {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.kg-tick:hover {
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.kg-tick[aria-pressed="true"] {
+  border-color: var(--green);
+  background: var(--green);
+  color: #fff;
+}
+
+.kg-tick:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+
+.kg-tick svg {
+  display: block;
+  pointer-events: none;
+}
+
 /* ------------------------------------------------------------------ dropzone / queue */
 
 .exam-picker {
@@ -3291,7 +3336,8 @@ select {
 /* Kiểm tra: danh sách trước, cài đặt và đáp án mở khi cần. */
 .kg-exams {
   position: relative;
-  max-width: 700px;
+  inline-size: 100%;
+  max-inline-size: 1080px;
   min-height: min(68vh, 600px);
   margin-inline: auto;
   padding: 12px 12px 80px;
@@ -3311,6 +3357,11 @@ select {
   background: #fff; color: #141414;
 }
 .kg-exam-list { display: grid; gap: 12px; }
+@media (min-width: 901px) {
+  .kg-exams { padding: 20px 24px 88px; }
+  .kg-exam-head h1 { font-size: 28px; }
+  .kg-exam-list { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
+}
 .kg-exam-card, .kg-exam-list .empty-state { background: #fff; color: #141414; border-radius: 12px; }
 .kg-exam-open {
   display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr) minmax(45px, .53fr);
@@ -3401,6 +3452,7 @@ dialog.kg-key-dialog:not([open]) { display: none; }
   cursor: pointer; font: inherit; font-weight: 700;
 }
 .kg-choice[aria-pressed="true"] { background: #161616; color: #fff; box-shadow: inset 0 0 0 2px #161616, inset 0 0 0 4px #fff; }
+.kg-choice.kg-choice-tick[aria-pressed="true"] { background: var(--green); box-shadow: inset 0 0 0 2px var(--green), inset 0 0 0 4px #fff; }
 .kg-choice:focus-visible, .kg-fab:focus-visible, .kg-exam-open:focus-visible { outline: 3px solid #b65308; outline-offset: 2px; }
 .kg-tf { margin: 0; min-width: 0; padding: 4px 8px; border: 1px solid #ddd; border-radius: 8px; }
 .kg-tf legend { font-weight: 650; }

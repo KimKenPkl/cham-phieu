@@ -2,9 +2,13 @@
  * Chấm điểm thuần logic — không phụ thuộc DOM, test được bằng Node.
  *
  * Quy ước đáp án:
- *  - Phần I : "A" | "A|C" (nhiều phương án đúng)
+ *  - Phần I : "A" | "A|C" | "*" — đáp án của học sinh được hiểu là MỘT TẬP chữ
+ *             cái. Tập đó phải khác rỗng và nằm trong tập phương án chấp nhận:
+ *             "A|B" nhận A, B, AB (và BA) nhưng loại AC; "AB" cũng được hiểu
+ *             là tập {A, B}. "*" = sai đề, cho đủ điểm kể cả bài bỏ trống.
  *  - Phần II: "ĐSĐĐ" hoặc "Đ*SĐ" ("*" = chấp nhận cả Đúng và Sai)
- *  - Phần III: "1,5" | "1.5|1,50" (nhiều giá trị chấp nhận)
+ *  - Phần III: "1,5" | "1.5|1,50" (nhiều giá trị chấp nhận) | "*" (sai đề,
+ *             cho điểm cả câu kể cả bài bỏ trống)
  */
 
 export const DEFAULT_SECTIONS = Object.freeze({
@@ -14,6 +18,12 @@ export const DEFAULT_SECTIONS = Object.freeze({
     part3: Object.freeze({ count: 6, pointsEach: 0.25, digits: 4 }),
   }),
   '3part': Object.freeze({
+    part1: Object.freeze({ count: 18, pointsEach: 0.25 }),
+    part2: Object.freeze({ count: 4, ideas: 4, points: Object.freeze([0.1, 0.25, 0.5, 1]) }),
+    part3: Object.freeze({ count: 6, pointsEach: 0.25, digits: 4 }),
+  }),
+  // Phiếu 3 phần, mã đề 3 chữ số — cấu trúc câu giống '3part'.
+  '3part-3code': Object.freeze({
     part1: Object.freeze({ count: 18, pointsEach: 0.25 }),
     part2: Object.freeze({ count: 4, ideas: 4, points: Object.freeze([0.1, 0.25, 0.5, 1]) }),
     part3: Object.freeze({ count: 6, pointsEach: 0.25, digits: 4 }),
@@ -63,12 +73,39 @@ export function splitAccepted(expected) {
 }
 
 /**
+ * Tập chữ cái của một đáp án Phần I: "a|B" → "AB", "AB" → "AB", "" → "".
+ * Chỉ giữ A–D, sắp xếp và bỏ trùng để so tập hợp không phụ thuộc thứ tự.
+ */
+export function parseChoices(value) {
+  const letters = String(value ?? '').toUpperCase().match(/[A-D]/g) || [];
+  return [...new Set(letters)].sort().join('');
+}
+
+/**
+ * So khớp Phần I theo tập hợp.
+ *  - "*" (sai đề) luôn đúng, kể cả bài bỏ trống.
+ *  - Tập học sinh chọn phải khác rỗng và là tập con của tập chấp nhận.
+ *    "A|B" nhận A, B, AB; "AB" cũng là tập {A, B}; "A|B" loại AC vì C ngoài tập.
+ */
+export function choiceMatches(expected, given) {
+  if (String(expected ?? '').trim() === '*') return true;
+  const allowed = parseChoices(expected);
+  if (!allowed) return false;
+  const picked = parseChoices(given);
+  if (!picked) return false;
+  for (const ch of picked) if (!allowed.includes(ch)) return false;
+  return true;
+}
+
+/**
  * So khớp một đáp án với danh sách chấp nhận.
  * tolerance: sai số tuyệt đối cho giá trị số (0 = khớp tuyệt đối sau chuẩn hoá).
  */
 export function answerMatches(expected, given, tolerance = 0) {
   const list = splitAccepted(expected);
   if (!list.length) return false;
+  // "*" = sai đề: đúng với mọi bài, kể cả bài bỏ trống.
+  if (list.includes('*')) return true;
   const g = String(given ?? '').trim();
   if (!g) return false;
 
@@ -173,10 +210,20 @@ export function gradeResult(exam, code, answers) {
       detail.part1.push({ q, expected, got, ok: false, points: 0, skipped: true });
       continue;
     }
-    const points = answerMatches(expected, got, tolerance) ? s.part1.pointsEach : 0;
+    // Phần I chấm theo tập: "*" luôn đủ điểm (kể cả bỏ trống); ngược lại tập ô
+    // học sinh tô phải khác rỗng và nằm trong tập phương án chấp nhận.
+    const ok = choiceMatches(expected, got);
+    const points = ok ? s.part1.pointsEach : 0;
     total += points;
     max += s.part1.pointsEach;
-    detail.part1.push({ q, expected, got, ok: points > 0, points: round(points) });
+    detail.part1.push({
+      q,
+      expected,
+      got,
+      ok,
+      points: round(points),
+      ...(expected === '*' ? { waiver: true } : null),
+    });
   }
 
   // ----- Phần II -----
@@ -212,10 +259,18 @@ export function gradeResult(exam, code, answers) {
       detail.part3.push({ q, expected, got, ok: false, points: 0, skipped: true });
       continue;
     }
-    const points = answerMatches(expected, got, tolerance) ? s.part3.pointsEach : 0;
+    const waiver = splitAccepted(expected).includes('*');
+    const points = waiver || answerMatches(expected, got, tolerance) ? s.part3.pointsEach : 0;
     total += points;
     max += s.part3.pointsEach;
-    detail.part3.push({ q, expected, got, ok: points > 0, points: round(points) });
+    detail.part3.push({
+      q,
+      expected,
+      got,
+      ok: points > 0,
+      points: round(points),
+      ...(waiver ? { waiver: true } : null),
+    });
   }
 
   return {

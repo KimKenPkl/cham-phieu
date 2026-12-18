@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { buildSheet, PAGE, MARKERS } from '../js/layout.js';
 import {
   answerMatches,
+  choiceMatches,
   cloneSections,
   gradeResult,
   sectionOffsets,
@@ -16,6 +17,7 @@ import { parseStudentTable, STUDENT_TEMPLATE_ROWS } from '../js/student-import.j
 import { zipStore, unzipStore, crc32 } from '../js/zip.js';
 import { renderSheetImage } from '../js/raster.js';
 import { decodeSheet } from '../js/omr.js';
+import { parseQr, qrMatrix, readQrPixels } from '../js/qr.js';
 
 let passed = 0;
 const failures = [];
@@ -78,6 +80,7 @@ test('chuẩn hoá số và so khớp nhiều đáp án', () => {
   assert.equal(answerMatches('A|C', 'C'), true);
   assert.equal(answerMatches('A|C', 'B'), false);
   assert.equal(answerMatches('*', 'D'), true);
+  assert.equal(answerMatches('*', ''), true);
   assert.equal(answerMatches('0,25', '0,250'), true);
   assert.equal(answerMatches('7', '7,01'), false);
   assert.equal(answerMatches('7', '7,01', 0.02), true);
@@ -249,7 +252,7 @@ test('OMR phát hiện tô hai ô (ambiguous)', () => {
   };
   const image = renderSheetImage('3part', marks, { pxPerMm: 4 });
   const r = decodeSheet(image, sheet, { maxWidth: 1600 });
-  assert.equal(r.answers.part1[0], 'A');
+  assert.equal(r.answers.part1[0], 'AC');
   const double = r.flags.filter((f) => f.type === 'double');
   assert.ok(double.length >= 1, 'phải có cờ tô hai ô: ' + JSON.stringify(r.flags));
 });
@@ -274,7 +277,7 @@ test('OMR báo lỗi rõ khi ảnh trắng không có ô định vị', () => {
   assert.throws(() => decodeSheet(blank, sheet), /ô đen định vị/);
 });
 
-const { importAnswerKeys, importCentralKeys } = await import('../js/key-import.js');
+const { importAnswerKeys, importCentralKeys, isValidPart3Key, normalizePart3Key } = await import('../js/key-import.js');
 
 function centralMatrix(codes = ['0111', '0212', '0312', '0401']) {
   const shape = {
@@ -562,6 +565,92 @@ test('PWA: manifest, service worker và phiên bản đồng bộ', () => {
 });
 
 // ---------------------------------------------------------------- summary
+
+test('QR đáp án và bài làm giữ số 0 đầu, tiếng Việt và nhiều lựa chọn', () => {
+  const payloads = [
+    { type: 'key', code: '0101', answers: { part1: ['A|B', '*'], part2: ['ĐSĐS'], part3: ['1,5'] } },
+    { type: 'key', code: '0101', answers: { part1: ['A|B', '*'], part2: ['ĐSĐS'], part3: ['*', '1,5|1.50'] } },
+    { type: 'submission', code: '007', sbd: '00001001', answers: { part1: ['AB', ''], part2: [['Đ', '', 'Đ', 'S']], part3: ['1,5'] } },
+  ];
+  for (const payload of payloads) {
+    const qr = qrMatrix(payload);
+    const n = qr.getModuleCount();
+    const size = (n + 8) * 4;
+    const data = new Uint8ClampedArray(size ** 2 * 4).fill(255);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      if (!qr.isDark(y, x)) continue;
+      for (let dy = 0; dy < 4; dy++) for (let dx = 0; dx < 4; dx++) {
+        const pixel = (((y + 4) * 4 + dy) * size + (x + 4) * 4 + dx) * 4;
+        data.fill(0, pixel, pixel + 3);
+      }
+    }
+    assert.deepEqual(readQrPixels({ data, width: size, height: size }), payload);
+  }
+  assert.throws(() => parseQr('https://example.org/'));
+  assert.throws(() => qrMatrix({ ...payloads[2], sbd: 1001 }));
+});
+
+test('Phiếu mã đề 3 số đọc đúng 007 và không thay đổi phiếu 4 số', () => {
+  const kind = '3part-3code';
+  assert.equal(buildSheet(kind).bubbles.filter((b) => b.section === 'code').length, 30);
+  assert.equal(buildSheet('3part').bubbles.filter((b) => b.section === 'code').length, 40);
+  const image = renderSheetImage(kind, { sbd: '00001001', code: '007', part1: ['AB', 'C'] }, { rotateDeg: 2 });
+  const result = decodeSheet(image, buildSheet(kind));
+  assert.equal(result.code, '007');
+  assert.equal(result.sbd, '00001001');
+  assert.deepEqual(result.answers.part1.slice(0, 2), ['AB', 'C']);
+});
+
+test('Phần I: chấp nhận A, B hoặc AB, loại AC; câu sai đề cho điểm cả khi bỏ trắng', () => {
+  for (const picked of ['A', 'B', 'AB', 'BA']) assert.equal(choiceMatches('A|B', picked), true);
+  for (const picked of ['', 'AC', 'BC', 'D']) assert.equal(choiceMatches('A|B', picked), false);
+  const exam = { sections: cloneSections('3part'), keys: { '007': { part1: ['A|B', '*', ''] } } };
+  const { detail, max, score } = gradeResult(exam, '007', { part1: ['AB', '', 'A'] });
+  assert.equal(score, .5);
+  assert.equal(max, .5);
+  assert.equal(detail.part1[1].waiver, true);
+  assert.equal(detail.part1[2].skipped, true);
+});
+
+test('Phần III: "*" cho điểm cả câu kể cả bỏ trống, nhập Excel/CSV nhận "*"', () => {
+  assert.equal(isValidPart3Key('*'), true);
+  assert.equal(isValidPart3Key('1,5|1.50'), true);
+  assert.equal(isValidPart3Key(''), false);
+  assert.equal(isValidPart3Key('abc'), false);
+  assert.equal(normalizePart3Key(' * '), '*');
+
+  const exam = { sections: cloneSections('3part'), keys: { 101: { part1: [], part2: [], part3: ['*', '1,5'] } } };
+  const { detail, score, max } = gradeResult(exam, '101', { part3: ['', '1,50'] });
+  assert.equal(detail.part3[0].ok, true);
+  assert.equal(detail.part3[0].waiver, true);
+  assert.equal(detail.part3[0].points, 0.25);
+  assert.equal(detail.part3[1].ok, true);
+  assert.equal(score, 0.5);
+  assert.equal(max, 0.5);
+
+  // Bảng dọc Câu\Mã đề: ô "*" ở câu 23 được giữ nguyên, không báo lỗi số.
+  const header = ['Câu\\Mã đề', '101'];
+  const rows = [];
+  for (let q = 1; q <= 28; q += 1) {
+    let v = '';
+    if (q <= 18) v = 'A';
+    else if (q <= 22) v = 'ĐSĐS';
+    else v = q === 23 ? '*' : String(q - 22);
+    rows.push([q, v]);
+  }
+  const imported = importAnswerKeys([[header, ...rows]], cloneSections('3part'));
+  assert.equal(imported.keys[101].part3[0], '*');
+  assert.equal(imported.keys[101].part3[5], '6');
+
+  // Bảng tổng hợp Câu\Mã đề: "*" ở câu 49 (phần III) vẫn nhận.
+  const central = [['Câu\\Mã đề', '0111']];
+  for (let q = 1; q <= 56; q += 1) {
+    central.push([q, q <= 18 ? 'A' : q >= 41 && q <= 44 ? 'ĐSĐS' : q === 49 ? '*' : q >= 50 && q <= 54 ? '1,5' : '']);
+  }
+  const cen = importCentralKeys([central]);
+  assert.equal(cen.keys['0111'].part3[0], '*');
+  assert.equal(cen.keys['0111'].part3[5], '1,5');
+});
 
 console.log(`\n${passed} test đạt, ${failures.length} lỗi`);
 if (failures.length) {

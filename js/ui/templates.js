@@ -1,8 +1,32 @@
-import { el, openModal, closeModal } from './common.js';
+import { el, field, openModal, closeModal, toast } from './common.js';
 import { BGD_2025_PDF, BGD_2025_PREVIEW, SHEET_KINDS } from '../layout.js';
 import { sheetSVG, printSheets } from '../render-svg.js';
 
-const ORDER = ['bgd-2025', '3part', '12-4-6', '120q'];
+const ORDER = ['bgd-2025', '3part-3code', '3part', '12-4-6', '120q'];
+
+export function openSheetCustomizer(exam) {
+  const title = el('input', { value: exam.name || '', maxlength: 75 });
+  const subtitle = el('input', { value: exam.className || '', maxlength: 75 });
+  const copies = el('input', { type: 'number', min: 1, max: 300, value: 1 });
+  const preview = el('div', { class: 'tpl-thumb' });
+  const headerLines = () => [title.value, subtitle.value].map((line) => line.trim());
+  const refresh = () => {
+    preview.innerHTML = sheetSVG(exam.sheetKind, { headerLines: headerLines(), showFooter: false });
+  };
+  for (const input of [title, subtitle]) input.addEventListener('input', refresh);
+  refresh();
+  openModal({
+    native: true, wide: true, title: 'Chỉnh và in phiếu tô',
+    body: el('div', { class: 'form-grid cols-2' },
+      el('div', { class: 'form-grid' }, field('Dòng đầu phiếu', title), field('Dòng phụ', subtitle), field('Số bản in', copies),
+        el('p', { class: 'muted', text: 'Không thay đổi vị trí ô tô và mốc định vị. In A4 ở kích thước thực (100%).' })), preview),
+    footer: el('button', { type: 'button', class: 'btn btn-primary', text: 'In A4 / Lưu PDF', onclick: () => {
+      if (!copies.reportValidity()) return;
+      try { printSheets(exam, { copies: copies.valueAsNumber, headerLines: headerLines() }); }
+      catch (error) { toast(error.message, 'err'); }
+    } }),
+  });
+}
 
 /**
  * Thư viện mẫu phiếu: xem trước đúng như bản in, in thử, hoặc tạo kỳ thi mới.
@@ -30,14 +54,8 @@ export function openTemplateGallery(ctx) {
         }) : el('button', {
           type: 'button',
           class: 'btn btn-sm',
-          text: 'In thử',
-          onclick: () => {
-            try {
-              printSheets({ name: meta.label, sheetKind: kind }, { copies: 1 });
-            } catch {
-              /* trình duyệt chặn popup: người dùng bấm lại */
-            }
-          },
+          text: 'Chỉnh và in phiếu',
+          onclick: () => openSheetCustomizer({ sheetKind: kind }),
         }),
         el('button', {
           type: 'button',

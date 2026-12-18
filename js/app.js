@@ -26,6 +26,16 @@ const ROUTES = [
 
 const ROUTE_MAP = new Map(ROUTES.map((r) => [r.id, r]));
 const DEFAULT_ROUTE = 'dashboard';
+const ANDROID_APK = 'https://github.com/KimKenPkl/cham-phieu/releases/download/v1.1.0/kim-grade-1.1.apk';
+
+function androidDownload(label) {
+  return window.CPNative ? null : el('a', {
+    class: 'btn btn-sm',
+    href: ANDROID_APK,
+    'aria-label': `${label} — KIM Grade (.apk)`,
+    text: label,
+  });
+}
 
 let viewHost = null;
 let navHost = null;
@@ -196,6 +206,8 @@ function buildShell(root) {
   const sidebar = el('aside', { class: 'sidebar' }, brand, navHost);
   const foot = el('div', { class: 'sidebar-foot' });
   const examChip = el('div', { class: 'active-exam', 'aria-live': 'polite' });
+  const desktopDownload = androidDownload('Tải APK Android');
+  if (desktopDownload) foot.append(desktopDownload);
   foot.append(examChip, el('p', { class: 'side-note', text: 'Không tài khoản · dữ liệu trong máy' }));
   sidebar.append(foot);
 
@@ -215,9 +227,9 @@ function buildShell(root) {
     onclick: promptInstall,
   });
   const topActions = el('div', { class: 'topbar-actions' });
-  topActions.append(
-    installBtn
-  );
+  const mobileDownload = androidDownload('Tải APK');
+  if (mobileDownload) topActions.append(mobileDownload);
+  topActions.append(installBtn);
   topbar.append(topBrand, topActions);
   syncInstallButton();
 

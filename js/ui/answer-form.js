@@ -5,6 +5,7 @@
 
 import { el, clear, fmtNum } from './common.js';
 import { LETTERS } from '../layout.js';
+import { answerMatches, choiceMatches, parseChoices, splitAccepted } from '../grader.js';
 
 const TF = ['Đ', 'S'];
 
@@ -38,17 +39,28 @@ export function createAnswerForm({ sections, answers = {}, key = null, flags = [
   };
 
   function toggle1(q, ch) {
-    model.part1[q] = model.part1[q] === ch ? '' : ch;
+    const picked = parseChoices(model.part1[q]);
+    model.part1[q] = picked.includes(ch) ? picked.replace(ch, '') : parseChoices(picked + ch);
     const row = root.querySelector(`[data-row="part1|${q}"]`);
     if (row) {
-      row.querySelectorAll('.bub').forEach((b) => b.classList.toggle('on', b.textContent === model.part1[q]));
+      row.querySelectorAll('.bub').forEach((b) => {
+        const on = model.part1[q].includes(b.textContent);
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+      row.querySelector('.af-picked').textContent = pickedLabel(q);
       const hint = row.querySelector('.key-hint');
       if (hint && key?.part1?.[q]) {
-        hint.classList.toggle('hit', String(key.part1[q]).toUpperCase().includes(model.part1[q]) && !!model.part1[q]);
-        hint.classList.toggle('miss', !!model.part1[q] && !String(key.part1[q]).toUpperCase().includes(model.part1[q]));
+        hint.classList.toggle('hit', choiceMatches(key.part1[q], model.part1[q]));
+        hint.classList.toggle('miss', !!model.part1[q] && !choiceMatches(key.part1[q], model.part1[q]));
       }
     }
     emit();
+  }
+
+  function pickedLabel(q) {
+    const picked = parseChoices(model.part1[q]);
+    return picked.length > 1 ? `Đã chọn ${[...picked].join(' + ')}` : '';
   }
 
   function toggle2(q, i, ch) {
@@ -86,31 +98,33 @@ export function createAnswerForm({ sections, answers = {}, key = null, flags = [
 
       const grid = el('div', { class: `af-grid${sections.part1.count > 40 ? ' dense' : ''}` });
       for (let q = 0; q < sections.part1.count; q += 1) {
-        const row = el('div', { class: 'af-row', dataset: { row: `part1|${q}` } });
+        const row = el('div', { class: 'af-row', dataset: { row: `part1|${q}` }, style: { flexWrap: 'wrap' } });
         if (flagKeys.has(`part1|${q}|0`)) row.classList.add('flagged');
 
         row.append(el('span', { class: 'af-q', text: String(q + 1) }));
 
         const opts = el('div', { class: 'af-opts' });
         LETTERS.forEach((ch) => {
-          const on = model.part1[q] === ch;
+          const on = parseChoices(model.part1[q]).includes(ch);
           opts.append(
             el('button', {
               type: 'button',
               class: `bub${on ? ' on' : ''}`,
               text: ch,
               'aria-label': `Câu ${q + 1} chọn ${ch}`,
+              'aria-pressed': String(on),
               onclick: () => toggle1(q, ch),
             })
           );
         });
         row.append(opts);
+        row.append(el('small', { class: 'af-picked', 'aria-live': 'polite', text: pickedLabel(q) }));
 
         const k = key?.part1?.[q];
         if (k) {
-          const hint = el('span', { class: 'key-hint', text: k });
-          if (model.part1[q]) {
-            hint.classList.add(String(k).toUpperCase().includes(model.part1[q]) ? 'hit' : 'miss');
+          const hint = el('span', { class: 'key-hint', text: k === '*' ? 'Sai đề · đủ điểm' : [...parseChoices(k)].join(' / ') });
+          if (model.part1[q] || k === '*') {
+            hint.classList.add(choiceMatches(k, model.part1[q]) ? 'hit' : 'miss');
           }
           row.append(hint);
         }
@@ -208,7 +222,14 @@ export function createAnswerForm({ sections, answers = {}, key = null, flags = [
         row.append(input);
 
         const k = key?.part3?.[q];
-        if (k) row.append(el('span', { class: 'key-hint', text: k }));
+        if (k) {
+          const waiver = splitAccepted(k).includes('*');
+          const hint = el('span', { class: 'key-hint', text: waiver ? 'Sai đề · đủ điểm' : k });
+          if (waiver || model.part3[q]) {
+            hint.classList.add(waiver || answerMatches(k, model.part3[q]) ? 'hit' : 'miss');
+          }
+          row.append(hint);
+        }
         sec.append(row);
       }
       root.append(sec);

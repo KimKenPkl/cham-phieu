@@ -581,8 +581,11 @@ export function decodeSheet(imageData, sheet, opts = {}) {
       char = top.char;
       state = 'marked';
       if (second && second.score >= markedAt * 0.9 && second.score >= top.score * 0.75) {
-        state = 'ambiguous';
-        flags.push({ key, type: 'double', chosen: top.char, other: second.char });
+         state = 'ambiguous';
+         const others = list.slice(1).filter((mark) => mark.score >= markedAt * 0.9 && mark.score >= top.score * 0.75);
+         if (top.bubble.section === 'part1') char = [top.char, ...others.map((mark) => mark.char)].sort().join('');
+         flags.push({ key, type: 'double', chosen: top.char,
+           other: top.bubble.section === 'part1' ? others.map((mark) => mark.char).join('/') : second.char });
       }
     } else if (top.score >= faintAt) {
       char = top.char;
@@ -611,9 +614,10 @@ export function decodeSheet(imageData, sheet, opts = {}) {
   }
   out.sbd = sbd.replace(/\s+/g, '');
 
-  // Mã đề: 4 cột
+  // Số cột mã đề theo mẫu phiếu.
   let code = '';
-  for (let c = 0; c < 4; c += 1) {
+  const codeSlots = Math.max(0, ...sheet.bubbles.filter((b) => b.section === 'code').map((b) => b.slot + 1));
+  for (let c = 0; c < codeSlots; c += 1) {
     const d = decided.get(`code||${c}`);
     code += d?.char ?? '';
   }

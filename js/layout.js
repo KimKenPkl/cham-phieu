@@ -51,6 +51,11 @@ export const SHEET_KINDS = Object.freeze({
     short: '3 phần',
     hint: '18 trắc nghiệm · 4 đúng/sai · 6 trả lời ngắn',
   },
+  '3part-3code': {
+    label: 'Phiếu 3 phần — mã đề 3 số (18/4/6)',
+    short: '3 phần · mã 3 số',
+    hint: '18 trắc nghiệm · 4 đúng/sai · 6 trả lời ngắn · mã đề 3 chữ số',
+  },
   '12-4-6': {
     label: 'Phiếu 3 phần — 12/4/6',
     short: '12/4/6',
@@ -119,9 +124,15 @@ export function buildSheet(kind = '3part') {
     }
   }
 
-  // Mã đề: 4 cột × 10 chữ số
-  label(80, 30, 'MÃ ĐỀ', { size: 2.3, align: 'center', alpha: 0.8 });
-  for (let c = 0; c < 4; c += 1) {
+  const codeColumns = kind === '3part-3code' ? 3 : 4;
+  label(80, 30, codeColumns === 3 ? 'MÃ ĐỀ (3 SỐ)' : 'MÃ ĐỀ', { size: 2.3, align: 'center', alpha: 0.8 });
+  if (codeColumns === 3) {
+    DIGITS.forEach((digit, row) => {
+      const y = 33.8 + row * 4.35;
+      for (const x of [60, 142]) label(x, y, digit, { size: 2.1, align: 'right' });
+    });
+  }
+  for (let c = 0; c < codeColumns; c += 1) {
     for (let r = 0; r < DIGITS.length; r += 1) {
       add('code', null, c, DIGITS[r], 66 + c * 7, 33 + r * 4.35);
     }

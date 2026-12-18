@@ -82,7 +82,7 @@ export function printSheets(exam, opts = {}) {
   if (opts.teacher) lines.push(opts.teacher);
   if (opts.school) lines.push(opts.school);
 
-  const svg = sheetSVG(exam?.sheetKind || '3part', { headerLines: lines.slice(0, 2), showFooter: false });
+  const svg = sheetSVG(exam?.sheetKind || '3part', { headerLines: opts.headerLines ?? lines.slice(0, 2), showFooter: false });
   const pages = Array.from({ length: copies }, () => `<section class="page">${svg}</section>`).join('');
 
   const html = `<!doctype html>

@@ -121,6 +121,23 @@ export async function dbBulkPut(store, values) {
   });
 }
 
+export async function dbSaveExamAndResults(exam, results) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction([STORES.exams, STORES.results], 'readwrite');
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error || new Error('Không ghi được bài kiểm tra và điểm.'));
+    try {
+      transaction.objectStore(STORES.exams).put(exam);
+      const store = transaction.objectStore(STORES.results);
+      for (const result of results) store.put(result);
+    } catch (error) {
+      transaction.abort();
+      reject(error);
+    }
+  });
+}
+
 export async function dbDel(store, key) {
   const db = await openDB();
   return new Promise((resolve, reject) => {

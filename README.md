@@ -66,6 +66,14 @@ Mẹo để đọc chính xác: nền sáng đều, chụp từ trên xuống th
 
 ## 4. Các loại phiếu
 
+**QR ngay trong KIM Grade:** Trong **Đáp án → Nhập / xuất đáp án → QR đáp án**, tạo mã PNG cho mã đề đang chọn hoặc nhập lại từ ảnh/camera. Trong **Chấm bài**, chọn **Chấm từ QR** để đọc bài làm, soát và lưu; có thể tạo QR bài làm từ màn **Nhập tay**. QR dùng định dạng KIM Grade, không phải định dạng TNMaker. Camera cần HTTPS hoặc localhost. QR chứa dữ liệu gốc, không nên đăng công khai.
+
+**Đáp án nhiều lựa chọn & câu sai đề:** Ở Phần I, bấm lần lượt nhiều chữ cái (A rồi B) để lưu `A|B`: học sinh chọn A, B hoặc cả A và B đều được điểm; tô thêm C hoặc D thì không được điểm. Nút **✓** ở cuối mỗi câu (hoặc ký hiệu `*`) đánh dấu câu sai đề và cho đủ điểm câu đó, kể cả học sinh bỏ trống — áp dụng cho cả Phần I và Phần III (trả lời ngắn). Ô đáp án để trắng là câu không dùng. Lưu đáp án sẽ chấm lại các bài đã lưu của những mã còn trong kỳ thi.
+
+**Phiếu mã đề 3 số:** Khi tạo bài, chọn **Phiếu 3 phần — mã đề 3 số (18/4/6)**. Phiếu có ba cột tô mã đề và giữ số 0 ở đầu (ví dụ `007`). Không dùng mẫu này thay cho phiếu gốc Bộ GDĐT mã 4 số hoặc chế độ Limited.
+
+**Chỉnh phiếu tô:** Mở **Kiểm tra → Mẫu phiếu**, hoặc **Thao tác → Chỉnh phiếu** trên bài dùng mẫu KIM Grade. Có thể sửa hai dòng đầu, xem trước và in A4 hoặc lưu PDF qua hộp thoại in. Các ô tô và mốc định vị không đổi; mẫu Bộ GDĐT vẫn dùng PDF gốc.
+
 ### Chấm tập trung (Limited)
 
 Dành cho trường/tổ chấm nhiều môn trong cùng một đợt: một bài duy nhất chứa mọi mã đề của mọi môn, không giới hạn số mã đề hay số môn.
@@ -89,7 +97,7 @@ Dành cho trường/tổ chấm nhiều môn trong cùng một đợt: một bà
 
 **Phiếu 12/4/6** — 12 câu trắc nghiệm × 0,25 điểm, 4 câu đúng/sai theo thang ở trên và 6 câu trả lời ngắn × 0,5 điểm.
 
-Phần II cho phép `*` để bỏ qua một ý khi chấm. Phần III nhận cả `1,5` và `1.5`, có dung sai tùy chọn (ví dụ ±0,05).
+Phần II cho phép `*` để bỏ qua một ý khi chấm. Phần III nhận cả `1,5` và `1.5` (nhiều đáp án ngăn bởi `|`), có dung sai tùy chọn (ví dụ ±0,05); nút **✓** (hoặc `*`) cho điểm cả câu kể cả bỏ trống.
 
 ## 5. OMR chạy thế nào
 

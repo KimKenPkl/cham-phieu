@@ -5,6 +5,7 @@ import { decodeSheet } from '../omr.js';
 import { gradeResult, totalMax, sectionsForCode, sectionOffsets, subjectOfCode } from '../grader.js';
 import { createAnswerForm } from './answer-form.js';
 import { openLiveCamera } from './live-camera.js';
+import { openQrTools } from './qr-tools.js';
 
 let queue = [];
 let busy = false;
@@ -123,7 +124,7 @@ function sectionQuestionNo(exam, key, code = '') {
 
 function flagText(exam, f, code = '') {
   const q = sectionQuestionNo(exam, f.key, code);
-  if (f.type === 'double') return `${q}: tô 2 ô (${f.chosen}/${f.other})`;
+  if (f.type === 'double') return `${q}: tô nhiều ô (${f.chosen}/${f.other})`;
   if (f.type === 'faint') return `${q}: ô tô mờ`;
   return `${q}: cần soát`;
 }
@@ -193,6 +194,9 @@ async function tryAutoSave(exam, item) {
   const sbd = String(d.sbd || '').trim();
   const code = String(d.code || '').trim();
   if (!sbd || !code) return false;
+  if (exam.sheetKind === '3part-3code' && !/^\d{3}$/.test(code)) return false;
+  if (d.flags?.some((flag) => /^(sbd|code)\|/.test(flag.key))) return false;
+  if (d.flags?.some((flag) => flag.type === 'double' && flag.key.startsWith('part1|'))) return false;
   if (!exam.keys?.[code]) return false;
   if (String(sbd).length < 4) return false;
 
@@ -377,6 +381,15 @@ function openReview(item) {
   const leftBtns = el('div', { class: 'btn-row' });
   leftBtns.append(
     el('button', {
+      type: 'button', class: 'btn', text: 'Tạo QR bài làm',
+      onclick: () => openQrTools({
+        title: 'QR bài làm',
+        getPayload: () => ({
+          type: 'submission', code: codeInput.value.trim(), sbd: sbdInput.value.trim(), answers: form.getAnswers(),
+        }),
+      }),
+    }),
+    el('button', {
       type: 'button',
       class: 'btn',
       text: 'Bỏ qua',
@@ -399,6 +412,11 @@ function openReview(item) {
         return;
       }
       const code = codeInput.value.trim();
+      if (exam.sheetKind === '3part-3code' && !/^\d{3}$/.test(code)) {
+        toast('Nhập mã đề đúng 3 chữ số, kể cả số 0 ở đầu.', 'warn');
+        codeInput.focus();
+        return;
+      }
       const answers = form.getAnswers();
 
       const existing = state.results.find((r) => r.examId === exam.id && String(r.sbd) === String(sbd));
@@ -414,7 +432,7 @@ function openReview(item) {
 
       let saved;
       try {
-        saved = await persistResult(exam, item, { sbd, code, answers, source: item.file ? 'omr' : 'manual' });
+        saved = await persistResult(exam, item, { sbd, code, answers, source: item.source || (item.file ? 'omr' : 'manual') });
       } catch (err) {
         toast(err?.message || 'Không lưu được bài', 'warn');
         return;
@@ -442,8 +460,8 @@ function openReview(item) {
   updateScore();
 
   openModal({
-    title: item.file ? 'Soát phiếu đã quét' : 'Nhập bài thủ công',
-    subtitle: item.file ? 'Kiểm tra SBD, mã đề và các câu bị cảnh báo rồi lưu.' : 'Nhập SBD và tô đáp án bằng tay.',
+    title: item.source === 'qr' ? 'Soát bài làm từ QR' : item.file ? 'Soát phiếu đã quét' : 'Nhập bài thủ công',
+    subtitle: item.source === 'qr' || item.file ? 'Kiểm tra SBD, mã đề và đáp án rồi lưu.' : 'Nhập SBD và tô đáp án bằng tay.',
     wide: true,
     body,
     footer,
@@ -647,6 +665,25 @@ export function renderScan(root, ctx) {
 
   const actions = el('div', { class: 'btn-row scan-actions' });
   actions.append(
+    el('button', {
+      type: 'button', class: 'btn', text: 'Chấm từ QR', disabled: !exam,
+      onclick: () => openQrTools({
+        title: 'Quét QR bài làm',
+        onRead: (decoded) => {
+          if (decoded.type !== 'submission') throw new Error('Đây là QR đáp án. Hãy nhập trong màn Đáp án.');
+          if (state.activeExamId !== exam.id) throw new Error('Bài kiểm tra đã đổi. Hãy mở lại trình quét.');
+          const key = exam.keys?.[decoded.code];
+          if (!key || !Object.values(key).some((part) => part?.some(Boolean))) {
+            throw new Error(`Chưa có đáp án cho mã ${decoded.code}.`);
+          }
+          const sections = sectionsForCode(exam, decoded.code);
+          if (Object.keys(decoded.answers).some((part) => decoded.answers[part].length > sections[part].count)) {
+            throw new Error('Số câu trong QR vượt cấu hình của mã đề.');
+          }
+          openReview({ id: uid('qr'), decoded, source: 'qr' });
+        },
+      }),
+    }),
     el('button', {
       type: 'button',
       class: `btn btn-camera${photosMode ? '' : ' btn-primary'}`,

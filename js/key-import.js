@@ -4,6 +4,38 @@ const cell = (v) => String(v ?? '').trim();
 const heading = (v) => cell(v).toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').replace(/\s/g, '');
 const tf = (v) => cell(v).toUpperCase().replaceAll('D', 'Đ');
 
+/**
+ * Chuẩn hoá đáp án Phần I về dạng "A|B" (bỏ trùng, sắp xếp) hoặc "*".
+ * "AB", "a|b", "A|B|A" đều về "A|B"; "*" giữ nguyên (sai đề, cho đủ điểm).
+ */
+export function normalizePart1Key(value) {
+  const text = cell(value).toUpperCase();
+  if (!text) return '';
+  if (text === '*') return '*';
+  const letters = [...new Set(text.match(/[A-D]/g) || [])].sort();
+  return letters.join('|');
+}
+
+/** Đáp án Phần I hợp lệ: chuỗi chữ A–D có thể ngăn bởi "|", hoặc "*". */
+export function isValidPart1Key(value) {
+  const text = cell(value).toUpperCase();
+  return text === '*' || /^[A-D]+(?:\|[A-D]+)*$/.test(text);
+}
+
+/** Chuẩn hoá đáp án Phần III: giữ nguyên số, "*" = cho điểm cả câu (sai đề). */
+export function normalizePart3Key(value) {
+  const text = cell(value);
+  return text === '*' ? '*' : text;
+}
+
+/** Đáp án Phần III hợp lệ: "*" hoặc các giá trị số ngăn bởi "|" (1,5|1.50). */
+export function isValidPart3Key(value) {
+  const text = cell(value);
+  if (!text) return false;
+  if (text === '*') return true;
+  return text.split('|').every((x) => Number.isFinite(normalizeNum(x)));
+}
+
 /** Cấu trúc câu cố định của bảng đáp án tổng hợp (chấm tập trung Limited). */
 export const CENTRAL_PART_RANGES = Object.freeze({
   part1: Object.freeze([1, 40]),
@@ -28,18 +60,27 @@ export function importAnswerKeys(sheets, sections) {
       throw new Error(`Mã đề “${code}” không hợp lệ hoặc bị trùng.`);
     }
     if (answers.slice(n1 + n2 + n3).some(Boolean)) throw new Error(`Mã ${code} có câu ngoài loại phiếu đã chọn.`);
-    const part1 = Array.from({ length: n1 }, (_, i) => cell(answers[i]).toUpperCase());
+    const raw1 = Array.from({ length: n1 }, (_, i) => cell(answers[i]).toUpperCase());
     const part2 = Array.from({ length: n2 }, (_, i) => tf(answers[n1 + i]));
-    const part3 = Array.from({ length: n3 }, (_, i) => cell(answers[n1 + n2 + i]));
+    const raw3 = Array.from({ length: n3 }, (_, i) => cell(answers[n1 + n2 + i]));
     const valid = [
-      [part1, (v) => /^[A-D](?:\|[A-D])*$/.test(v)],
+      [raw1, (v) => isValidPart1Key(v)],
       [part2, (v) => v.length === ideas && /^[ĐS*]+$/.test(v)],
-      [part3, (v) => v.split('|').every((x) => Number.isFinite(normalizeNum(x)))],
+      [raw3, (v) => isValidPart3Key(v)],
     ];
     for (const [i, [part, test]] of valid.entries()) {
       const bad = part.findIndex((v) => !test(v));
-      if (bad >= 0) throw new Error(`Mã ${code}, phần ${['I', 'II', 'III'][i]}, câu ${bad + 1}: thiếu hoặc sai đáp án. Kiểm tra loại phiếu và thang điểm trước khi chấm.`);
+      if (bad >= 0) {
+        const hint = i === 0
+          ? ' (Phần I nhận A–D, nhiều đáp án "A|B" hoặc "*" cho câu sai đề)'
+          : i === 2
+            ? ' (Phần III nhận số, nhiều giá trị "1,5|1.50" hoặc "*" cho điểm cả câu)'
+            : '';
+        throw new Error(`Mã ${code}, phần ${['I', 'II', 'III'][i]}, câu ${bad + 1}: thiếu hoặc sai đáp án.${hint} Kiểm tra loại phiếu và thang điểm trước khi chấm.`);
+      }
     }
+    const part1 = raw1.map(normalizePart1Key);
+    const part3 = raw3.map(normalizePart3Key);
     codes.push(code);
     keys[code] = { part1, part2, part3 };
   }
@@ -150,10 +191,10 @@ export function importCentralKeys(sheets) {
     for (let q = p3s; q <= p3e; q += 1) {
       const v = val(q);
       if (!v) continue;
-      if (!v.split('|').every((x) => Number.isFinite(normalizeNum(x)))) {
-        throw new Error(`Mã ${code}, câu ${q}: đáp án “${v}” không phải số.`);
+      if (!isValidPart3Key(v)) {
+        throw new Error(`Mã ${code}, câu ${q}: đáp án “${v}” không hợp lệ (nhận số, nhiều giá trị "1,5|1.50" hoặc "*" cho điểm cả câu).`);
       }
-      part3[q - p3s] = v;
+      part3[q - p3s] = normalizePart3Key(v);
     }
 
     const filled = (arr) => arr.reduce((n, v) => (v ? n + 1 : n), 0);

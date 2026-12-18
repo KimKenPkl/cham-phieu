@@ -1,0 +1,100 @@
+import { el, field } from './common.js';
+import { qrImage, readQrFrame } from '../qr.js';
+
+export function openQrTools({ title, getPayload, onRead }) {
+  const status = el('p', { role: 'status' });
+  const imageHost = el('div');
+  const video = el('video', { playsinline: true, muted: true, hidden: true, style: { width: '100%', maxHeight: '50vh' } });
+  const file = el('input', { type: 'file', accept: 'image/*' });
+  const close = el('button', { type: 'button', class: 'btn', text: 'Đóng', onclick: () => dialog.close() });
+  const actions = el('div', { class: 'btn-row' });
+  const dialog = el('dialog', { class: 'kg-create', 'aria-label': title },
+    el('header', { class: 'kg-dialog-head' }, el('h2', { text: title })),
+    el('div', { class: 'kg-dialog-body form-grid' }, actions, imageHost,
+      onRead && field('Chọn ảnh chứa mã QR', file), video, status),
+    el('footer', { class: 'kg-dialog-foot' }, close));
+  let stream = null;
+  let timer = null;
+  let generation = 0;
+  function stop() {
+    generation++;
+    clearInterval(timer);
+    stream?.getTracks().forEach((track) => track.stop());
+    stream = null;
+    video.srcObject = null;
+    video.hidden = true;
+  }
+  function accept(payload) {
+    if (!payload) return false;
+    stop();
+    if (onRead(payload) !== false) dialog.close();
+    else status.textContent = 'Đã hủy nhập mã QR.';
+    return true;
+  }
+  const fail = (error) => { status.textContent = error.message || 'Không đọc được mã QR.'; };
+  if (getPayload) actions.append(el('button', {
+    type: 'button', class: 'btn btn-primary', text: 'Tạo mã QR',
+    onclick: () => {
+      status.textContent = '';
+      imageHost.replaceChildren();
+      try {
+        const payload = getPayload();
+        const src = qrImage(payload);
+        imageHost.append(el('img', { src, alt: `QR mã đề ${payload.code}`, style: { display: 'block', width: 'min(100%, 340px)' } }),
+          el('a', { class: 'btn', href: src, download: `KIM-${payload.type}-${payload.code}.png`, text: 'Tải PNG' }),
+          el('p', { class: 'muted small', text: payload.type === 'key'
+            ? 'QR chứa đáp án. Chỉ chia sẻ với người phụ trách chấm.'
+            : 'QR chứa số báo danh và đáp án đã chọn. Chỉ chia sẻ khi cần chấm.' }));
+      } catch (error) { fail(error); }
+    },
+  }));
+  if (onRead) {
+    actions.append(el('button', {
+      type: 'button', class: 'btn', text: 'Quét bằng camera',
+      onclick: async () => {
+        stop();
+        const token = generation;
+        try {
+          if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera cần HTTPS hoặc localhost. Có thể chọn ảnh QR thay thế.');
+          const next = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+          if (!dialog.open || token !== generation) { next.getTracks().forEach((track) => track.stop()); return; }
+          stream = next;
+          video.srcObject = stream;
+          video.hidden = false;
+          await video.play();
+          if (!dialog.open || token !== generation) return;
+          status.textContent = 'Đưa mã QR vào giữa khung hình.';
+          timer = setInterval(() => {
+            try { accept(readQrFrame(video)); } catch (error) { stop(); fail(error); }
+          }, 350);
+        } catch (error) {
+          if (token === generation) { stop(); fail(error); }
+        }
+      },
+    }));
+    file.addEventListener('change', async () => {
+      const image = file.files?.[0];
+      if (!image) return;
+      stop();
+      const token = generation;
+      let url;
+      try {
+        if (image.size > 16 * 1024 ** 2) throw new Error('Chọn ảnh QR không quá 16 MB.');
+        url = URL.createObjectURL(image);
+        const source = new Image();
+        source.src = url;
+        await source.decode();
+        if (!dialog.open || token !== generation) return;
+        if (!accept(readQrFrame(source))) status.textContent = 'Không tìm thấy mã QR trong ảnh. Hãy thử ảnh rõ hơn.';
+      } catch (error) {
+        if (dialog.open && token === generation) fail(error);
+      } finally {
+        if (url) URL.revokeObjectURL(url);
+        file.value = '';
+      }
+    });
+  }
+  dialog.addEventListener('close', () => { stop(); dialog.remove(); }, { once: true });
+  document.getElementById('modal-root').append(dialog);
+  dialog.showModal();
+}

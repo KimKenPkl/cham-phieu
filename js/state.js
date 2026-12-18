@@ -2,7 +2,7 @@
  * Trạng thái ứng dụng: nạp/ghi IndexedDB, không có tài khoản, không có máy chủ.
  */
 
-import { dbAll, dbGet, dbPut, dbDel, dbBulkPut, dbClearAll, STORES } from './store.js';
+import { dbAll, dbGet, dbPut, dbDel, dbBulkPut, dbClearAll, dbSaveExamAndResults, STORES } from './store.js';
 import { gradeResult } from './grader.js';
 
 export const uid = (prefix = 'x') =>
@@ -66,7 +66,7 @@ export const studentBySbd = (sbd) =>
 
 export const resultsFor = (examId) => state.results.filter((r) => r.examId === examId);
 
-export async function saveExam(exam) {
+export async function saveExam(exam, { regrade = false } = {}) {
   const now = new Date().toISOString();
   const record = {
     ...exam,
@@ -74,7 +74,12 @@ export async function saveExam(exam) {
     createdAt: exam.createdAt || now,
     updatedAt: now,
   };
-  await dbPut(STORES.exams, record);
+  const updates = regrade ? planRegrade(record, resultsFor(record.id), now).updates : [];
+  if (updates.length) {
+    await dbSaveExamAndResults(record, updates);
+    const byId = new Map(updates.map((result) => [result.id, result]));
+    state.results = state.results.map((result) => byId.get(result.id) || result);
+  } else await dbPut(STORES.exams, record);
   const i = state.exams.findIndex((e) => e.id === record.id);
   if (i >= 0) state.exams[i] = record;
   else state.exams.unshift(record);

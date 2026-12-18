@@ -105,9 +105,12 @@ function renderBreakdown(exam, result) {
     for (const item of p1) {
       const cell = el('div', { class: `bd-cell ${item.ok ? 'ok' : item.got ? 'bad' : 'blank'}` });
       cell.append(el('span', { class: 'bd-q', text: String(item.q + 1) }));
-      cell.append(el('span', { class: 'bd-got', text: item.got || '–' }));
-      if (!item.ok) cell.append(el('span', { class: 'bd-exp', text: item.expected || '?' }));
-      cell.title = `Câu ${item.q + 1}: chọn ${item.got || '–'} · đáp án ${item.expected || '–'}`;
+      const picked = [...String(item.got || '')].join(' + ') || '–';
+      const expected = String(item.expected || '?').split('|').join(' / ');
+      cell.append(el('span', { class: 'bd-got', text: picked }));
+      if (item.waiver) cell.append(el('span', { class: 'bd-exp', text: `Sai đề · +${fmtNum(item.points, 4)}đ` }));
+      else if (!item.ok || expected.includes(' / ')) cell.append(el('span', { class: 'bd-exp', text: expected }));
+      cell.title = item.waiver ? `Câu ${item.q + 1}: sai đề, cho đủ điểm` : `Câu ${item.q + 1}: chọn ${picked} · đáp án ${expected}`;
       grid.append(cell);
     }
     wrap.append(grid);
@@ -142,8 +145,12 @@ function renderBreakdown(exam, result) {
       const row = el('div', { class: `bd-row ${item.ok ? 'ok' : 'bad'}` });
       row.append(el('span', { class: 'bd-q', text: String(off.part3 + item.q + 1) }));
       row.append(el('span', { class: 'bd-got wide', text: item.got || '–' }));
-      row.append(el('span', { class: 'bd-exp', text: item.ok ? '✓' : `đáp án: ${item.expected || '–'}` }));
+      if (item.waiver) row.append(el('span', { class: 'bd-exp', text: `Sai đề · +${fmtNum(item.points, 2)}đ` }));
+      else row.append(el('span', { class: 'bd-exp', text: item.ok ? '✓' : `đáp án: ${item.expected || '–'}` }));
       row.append(el('span', { class: 'bd-pts', text: `${fmtNum(item.points, 2)} đ` }));
+      row.title = item.waiver
+        ? `Câu ${off.part3 + item.q + 1}: sai đề, cho điểm cả câu`
+        : `Câu ${off.part3 + item.q + 1}: trả lời ${item.got || '–'} · đáp án ${item.expected || '–'}`;
       wrap.append(row);
     }
   }
@@ -428,7 +435,7 @@ function resultRow(r, exam, showSubject) {
     r.correct?.part2 ?? '',
     r.correct?.part3 ?? '',
     r.flags?.length || 0,
-    r.source === 'manual' ? 'nhập tay' : 'OMR',
+    r.source === 'manual' ? 'nhập tay' : r.source === 'qr' ? 'QR' : 'OMR',
     fmtDateTime(r.createdAt),
   ];
 }
