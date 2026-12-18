@@ -70,17 +70,33 @@ export function readQrPixels({ data, width, height }) {
   return hit ? parseQr(hit.data) : null;
 }
 
-export function readQrFrame(source) {
+let frameCanvas = null;
+let frameCtx = null;
+
+/**
+ * Đọc QR từ một khung hình/video/ảnh.
+ * @param {CanvasImageSource & {videoWidth?:number, naturalWidth?:number, width?:number}} source
+ * @param {{maxSide?:number}} [opts] cạnh dài tối đa đưa vào jsQR (mặc định 1600).
+ */
+export function readQrFrame(source, opts = {}) {
   const w = source.videoWidth || source.naturalWidth || source.width;
   const h = source.videoHeight || source.naturalHeight || source.height;
   if (!w || !h) return null;
-  const scale = Math.min(1, 1600 / Math.max(w, h));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(w * scale));
-  canvas.height = Math.max(1, Math.round(h * scale));
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const maxSide = opts.maxSide ?? 1600;
+  const scale = Math.min(1, maxSide / Math.max(w, h));
+  const cw = Math.max(1, Math.round(w * scale));
+  const ch = Math.max(1, Math.round(h * scale));
+  if (!frameCanvas) {
+    frameCanvas = document.createElement('canvas');
+    frameCtx = frameCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  if (frameCanvas.width !== cw || frameCanvas.height !== ch) {
+    frameCanvas.width = cw;
+    frameCanvas.height = ch;
+  }
+  const ctx = frameCtx;
   ctx.fillStyle = 'white';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-  return readQrPixels(ctx.getImageData(0, 0, canvas.width, canvas.height));
+  ctx.fillRect(0, 0, cw, ch);
+  ctx.drawImage(source, 0, 0, cw, ch);
+  return readQrPixels(ctx.getImageData(0, 0, cw, ch));
 }

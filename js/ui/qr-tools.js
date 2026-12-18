@@ -1,7 +1,9 @@
 import { el, field } from './common.js';
 import { qrImage, readQrFrame } from '../qr.js';
+import { detectDeviceProfile } from '../device.js';
 
 export function openQrTools({ title, getPayload, onRead }) {
+  const profile = detectDeviceProfile();
   const status = el('p', { role: 'status' });
   const imageHost = el('div');
   const video = el('video', { playsinline: true, muted: true, hidden: true, style: { width: '100%', maxHeight: '50vh' } });
@@ -64,9 +66,16 @@ export function openQrTools({ title, getPayload, onRead }) {
           await video.play();
           if (!dialog.open || token !== generation) return;
           status.textContent = 'Đưa mã QR vào giữa khung hình.';
+          let attempts = 0;
           timer = setInterval(() => {
-            try { accept(readQrFrame(video)); } catch (error) { stop(); fail(error); }
-          }, 350);
+            try {
+              attempts += 1;
+              // Phần lớn khung quét ở độ phân giải nhẹ; thỉnh thoảng thử nét hơn
+              // để vẫn đọc được QR dày đặc trên máy yếu.
+              const maxSide = attempts % 4 === 0 ? profile.qrFallbackDim : profile.qrScanDim;
+              accept(readQrFrame(video, { maxSide }));
+            } catch (error) { stop(); fail(error); }
+          }, profile.qrInterval);
         } catch (error) {
           if (token === generation) { stop(); fail(error); }
         }
@@ -85,7 +94,9 @@ export function openQrTools({ title, getPayload, onRead }) {
         source.src = url;
         await source.decode();
         if (!dialog.open || token !== generation) return;
-        if (!accept(readQrFrame(source))) status.textContent = 'Không tìm thấy mã QR trong ảnh. Hãy thử ảnh rõ hơn.';
+        const hit = readQrFrame(source, { maxSide: profile.qrScanDim }) ||
+          readQrFrame(source, { maxSide: profile.qrFallbackDim });
+        if (!accept(hit)) status.textContent = 'Không tìm thấy mã QR trong ảnh. Hãy thử ảnh rõ hơn.';
       } catch (error) {
         if (dialog.open && token === generation) fail(error);
       } finally {

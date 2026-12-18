@@ -6,6 +6,7 @@ import { gradeResult, totalMax, sectionsForCode, sectionOffsets, subjectOfCode }
 import { createAnswerForm } from './answer-form.js';
 import { openLiveCamera } from './live-camera.js';
 import { openQrTools } from './qr-tools.js';
+import { detectDeviceProfile, createAdaptiveTuner } from '../device.js';
 
 let queue = [];
 let busy = false;
@@ -13,6 +14,11 @@ let queueHost = null;
 let progressHost = null;
 let rootRef = null;
 let autoSaveToggle = null;
+
+// Hồ sơ thiết bị chọn cỡ ảnh OMR phù hợp; nếu máy chạy chậm thực tế thì
+// bộ điều tiết tự hạ dần (không xuống dưới SCAN_MIN_WIDTH).
+const deviceProfile = detectDeviceProfile();
+const scanTuner = createAdaptiveTuner(deviceProfile);
 
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 
@@ -71,7 +77,7 @@ async function decodeFile(file, exam) {
     }
   }
 
-  const maxW = 1600;
+  const maxW = scanTuner.width;
   const scale = Math.min(1, maxW / (bitmap.width || 1));
   const w = Math.max(1, Math.round((bitmap.width || 1) * scale));
   const h = Math.max(1, Math.round((bitmap.height || 1) * scale));
@@ -86,8 +92,12 @@ async function decodeFile(file, exam) {
   bitmap.close?.();
 
   const imageData = ctx.getImageData(0, 0, w, h);
+  const started = performance.now();
+  const decoded = decodeSheet(imageData, buildSheet(exam.sheetKind), { maxWidth: maxW });
+  scanTuner.record(performance.now() - started);
+  decoded.flags = flagsForCode(exam, decoded, decoded.code);
 
-  const pw = Math.min(760, w);
+  const pw = Math.min(deviceProfile.previewMaxWidth, w);
   const ph = Math.max(1, Math.round((h * pw) / w));
   const preview = document.createElement('canvas');
   preview.width = pw;
@@ -97,9 +107,6 @@ async function decodeFile(file, exam) {
   pctx.fillRect(0, 0, pw, ph);
   pctx.drawImage(canvas, 0, 0, pw, ph);
   const blob = await new Promise((resolve) => preview.toBlob(resolve, 'image/jpeg', 0.72));
-
-  const decoded = decodeSheet(imageData, buildSheet(exam.sheetKind), { maxWidth: 1200 });
-  decoded.flags = flagsForCode(exam, decoded, decoded.code);
 
   return {
     previewBlob: blob,

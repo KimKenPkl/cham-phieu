@@ -16,7 +16,14 @@ import { writeXlsx, readXlsx } from '../js/xlsx.js';
 import { parseStudentTable, STUDENT_TEMPLATE_ROWS } from '../js/student-import.js';
 import { zipStore, unzipStore, crc32 } from '../js/zip.js';
 import { renderSheetImage } from '../js/raster.js';
-import { decodeSheet } from '../js/omr.js';
+import { decodeSheet, detectMarkers } from '../js/omr.js';
+import {
+  DEVICE_PROFILES,
+  SCAN_MIN_WIDTH,
+  classifyDevice,
+  createAdaptiveTuner,
+  detectDeviceProfile,
+} from '../js/device.js';
 import { parseQr, qrMatrix, readQrPixels } from '../js/qr.js';
 
 let passed = 0;
@@ -275,6 +282,84 @@ test('OMR báo lỗi rõ khi ảnh trắng không có ô định vị', () => {
     data: new Uint8ClampedArray(400 * 560 * 4).fill(255),
   };
   assert.throws(() => decodeSheet(blank, sheet), /ô đen định vị/);
+});
+
+// ------------------------------------------------- hồ sơ thiết bị / thích ứng
+
+test('Hồ sơ thiết bị: phân loại đúng và tham số quét luôn trên sàn an toàn', () => {
+  assert.equal(classifyDevice({ memory: 2, cores: 4, mobile: true }), 'low');
+  assert.equal(classifyDevice({ memory: 3, cores: 4, mobile: true }), 'low');
+  assert.equal(classifyDevice({ memory: 4, cores: 8, mobile: true }), 'mid');
+  assert.equal(classifyDevice({ memory: 8, cores: 8, mobile: true }), 'high');
+  assert.equal(classifyDevice({ memory: 0, cores: 4, mobile: false }), 'low');
+  assert.equal(classifyDevice({ memory: 0, cores: 8, mobile: false }), 'high');
+
+  for (const [tier, profile] of Object.entries(DEVICE_PROFILES)) {
+    assert.equal(profile.tier, tier);
+    assert.ok(profile.scanMaxWidth >= SCAN_MIN_WIDTH, `${tier}: ảnh quét quá nhỏ`);
+    assert.ok(profile.previewMaxWidth > 0 && profile.cameraDecodeHeight > 0, tier);
+    assert.ok(profile.qrFallbackDim >= profile.qrScanDim, `${tier}: QR dự phòng phải nét hơn`);
+    assert.ok(profile.cameraInterval >= 100 && profile.cameraInterval <= 1000, tier);
+  }
+
+  const androidYeu = detectDeviceProfile({
+    userAgent: 'Mozilla/5.0 (Linux; Android 12; SM-A035F)',
+    deviceMemory: 2,
+    hardwareConcurrency: 4,
+    userAgentData: { mobile: true },
+  });
+  assert.equal(androidYeu.tier, 'low');
+  const mayManh = detectDeviceProfile({
+    userAgent: 'Mozilla/5.0 (Linux; Android 14)',
+    deviceMemory: 8,
+    hardwareConcurrency: 8,
+    userAgentData: { mobile: true },
+  });
+  assert.equal(mayManh.tier, 'high');
+});
+
+test('Bộ điều tiết: máy chậm hạ dần độ phân giải nhưng không xuống dưới sàn', () => {
+  const tuner = createAdaptiveTuner(DEVICE_PROFILES.high);
+  const start = tuner.width;
+  assert.equal(tuner.record(100), false, 'một ảnh nhanh không đổi gì');
+  assert.equal(tuner.record(600), false, 'một ảnh chậm chưa đủ để hạ');
+  assert.equal(tuner.record(600), true, 'hai ảnh chậm liên tiếp phải hạ');
+  assert.ok(tuner.width < start);
+  for (let i = 0; i < 40; i += 1) tuner.record(900);
+  assert.equal(tuner.width, SCAN_MIN_WIDTH, 'không được hạ dưới sàn');
+});
+
+test('OMR giữ nguyên kết quả ở các cỡ ảnh quét thích ứng', () => {
+  const exam = makeExam();
+  const keys = exam.keys[101];
+  const marks = {
+    sbd: '00123456',
+    code: '101',
+    part1: keys.part1,
+    part2: keys.part2,
+    part3: keys.part3,
+  };
+  const sheet = buildSheet('3part');
+  const image = renderSheetImage('3part', marks, { pxPerMm: 11 }); // ~2310 px như ảnh điện thoại
+  const high = decodeSheet(image, sheet, { maxWidth: DEVICE_PROFILES.high.scanMaxWidth });
+  const low = decodeSheet(image, sheet, { maxWidth: DEVICE_PROFILES.low.scanMaxWidth });
+  const floor = decodeSheet(image, sheet, { maxWidth: SCAN_MIN_WIDTH });
+
+  for (const r of [low, floor]) {
+    assert.equal(r.sbd, high.sbd);
+    assert.equal(r.code, high.code);
+    assert.deepEqual(r.answers, high.answers);
+  }
+  assert.deepEqual(high.answers.part1, keys.part1);
+
+  const markers = detectMarkers(image, sheet, { maxWidth: DEVICE_PROFILES.high.scanMaxWidth });
+  assert.equal(markers.length, 4);
+  for (let i = 0; i < 4; i += 1) {
+    assert.ok(Math.abs(markers[i].x - high.markers[i].x) < 0.01, `marker ${i} lệch x`);
+    assert.ok(Math.abs(markers[i].y - high.markers[i].y) < 0.01, `marker ${i} lệch y`);
+  }
+  const blank = { width: 400, height: 560, data: new Uint8ClampedArray(400 * 560 * 4).fill(255) };
+  assert.throws(() => detectMarkers(blank, sheet), (err) => err.code === 'MARKERS_NOT_FOUND');
 });
 
 const { importAnswerKeys, importCentralKeys, isValidPart3Key, normalizePart3Key } = await import('../js/key-import.js');

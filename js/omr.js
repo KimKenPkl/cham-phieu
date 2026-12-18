@@ -73,7 +73,19 @@ export function downscale(imageData, maxWidth) {
  */
 export function downscaleGray(imageData, maxWidth, suppressPrintColor = false) {
   const { width: w, height: h, data } = imageData;
-  const scale = w > maxWidth ? maxWidth / w : 1;
+  // Ảnh đã đủ nhỏ: chép thẳng sang xám, không vào vòng lấy mẫu vùng.
+  if (w <= maxWidth) {
+    const gray = new Uint8Array(w * h);
+    let o = 0;
+    for (let i = 0; i < w * h; i += 1) {
+      const j = i * 4;
+      gray[o] = suppressPrintColor ? Math.max(data[j], data[j + 1], data[j + 2]) :
+        0.299 * data[j] + 0.587 * data[j + 1] + 0.114 * data[j + 2];
+      o += 1;
+    }
+    return { width: w, height: h, gray };
+  }
+  const scale = maxWidth / w;
   const nw = Math.max(1, Math.round(w * scale));
   const nh = Math.max(1, Math.round(h * scale));
   const gray = new Uint8Array(nw * nh);
@@ -352,8 +364,8 @@ export function bubbleScore(gray, w, h, H, bubble) {
   const bx = (H[3] * den - ny * H[6]) / d2;
   const by = (H[4] * den - ny * H[7]) / d2;
 
+  const scale = bubble.sampleScale ?? 1;
   const sample = (dx, dy) => {
-    const scale = bubble.sampleScale ?? 1;
     const x = (cx + scale * (ax * dx + ay * dy)) | 0;
     const y = (cy + scale * (bx * dx + by * dy)) | 0;
     if (x < 0 || y < 0 || x >= w || y >= h) return 255;
@@ -506,11 +518,17 @@ function findMarkersFast(bin, w, h, marks, sum) {
  * @param {ReturnType<import('./layout.js').buildSheet>} sheet
  * @param {{maxWidth?:number, fillThreshold?:number, faintThreshold?:number}} opts
  */
-export function decodeSheet(imageData, sheet, opts = {}) {
-  const maxWidth = opts.maxWidth ?? 1100;
-  const { width: w, height: h, gray } = downscaleGray(imageData, maxWidth, sheet.suppressPrintColor);
-  const threshold = otsu(gray);
+function markersNotFound() {
+  const err = new Error(
+    'Không tìm thấy đủ 4 ô đen định vị. Chụp lại đủ 4 góc phiếu, nền sáng, không nghiêng quá mức.'
+  );
+  err.code = 'MARKERS_NOT_FOUND';
+  return err;
+}
 
+/** Tìm 4 ô định vị trên ảnh xám đã thu nhỏ (thử thêm ngưỡng nếu ảnh sáng/tối). */
+function locateMarkers(gray, w, h, sheet, opts = {}) {
+  const threshold = otsu(gray);
   const bin = new Uint8Array(w * h);
   const scratch = new Uint32Array((w + 1) * (h + 1));
   const fillBinary = (t) => {
@@ -537,14 +555,33 @@ export function decodeSheet(imageData, sheet, opts = {}) {
       if (found) break;
     }
   }
+  return found;
+}
 
-  if (!found) {
-    const err = new Error(
-      'Không tìm thấy đủ 4 ô đen định vị. Chụp lại đủ 4 góc phiếu, nền sáng, không nghiêng quá mức.'
-    );
-    err.code = 'MARKERS_NOT_FOUND';
-    throw err;
-  }
+/**
+ * Chỉ tìm 4 tâm ô định vị (bỏ qua đọc bong bóng) — dùng cho khung ngắm camera.
+ * Nhanh hơn decodeSheet vì không chấm điểm từng bong bóng.
+ * @returns {Array<{x:number,y:number}>}
+ */
+export function detectMarkers(imageData, sheet, opts = {}) {
+  const maxWidth = opts.maxWidth ?? 1100;
+  const { width: w, height: h, gray } = downscaleGray(imageData, maxWidth, sheet.suppressPrintColor);
+  const found = locateMarkers(gray, w, h, sheet, { fastOnly: opts.fastOnly ?? true });
+  if (!found) throw markersNotFound();
+  return found.map((b) => ({ x: b.cx, y: b.cy }));
+}
+
+/**
+ * Đọc toàn bộ phiếu.
+ * @param {{data:Uint8ClampedArray|Uint8Array,width:number,height:number}} imageData
+ * @param {ReturnType<import('./layout.js').buildSheet>} sheet
+ * @param {{maxWidth?:number, fillThreshold?:number, faintThreshold?:number, fastOnly?:boolean}} opts
+ */
+export function decodeSheet(imageData, sheet, opts = {}) {
+  const maxWidth = opts.maxWidth ?? 1100;
+  const { width: w, height: h, gray } = downscaleGray(imageData, maxWidth, sheet.suppressPrintColor);
+  const found = locateMarkers(gray, w, h, sheet, { fastOnly: opts.fastOnly });
+  if (!found) throw markersNotFound();
 
   const H = solveHomography(
     sheet.markers.map((m) => [m.x, m.y]),

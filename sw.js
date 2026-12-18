@@ -6,7 +6,7 @@
  */
 
 const CACHE_PREFIX = `kim-grade:${new URL(self.registration.scope).pathname}:`;
-const VERSION = `${CACHE_PREFIX}v5`;
+const VERSION = `${CACHE_PREFIX}v6`;
 const SHELL = [
   './',
   './index.html',
@@ -20,6 +20,7 @@ const SHELL = [
   './icons/apple-touch-icon.png',
   './icons/favicon-48.png',
   './js/app.js',
+  './js/device.js',
   './js/layout.js',
   './js/omr.js',
   './js/grader.js',

@@ -1,6 +1,7 @@
 import { el, openModal, closeModal } from './common.js';
-import { decodeSheet } from '../omr.js';
+import { detectMarkers } from '../omr.js';
 import { PAGE } from '../layout.js';
+import { detectDeviceProfile } from '../device.js';
 
 // Map a centered A4 guide over an object-fit: cover video back to sensor pixels.
 export function cameraCrop(viewWidth, viewHeight, width, height) {
@@ -19,6 +20,7 @@ export function markersAligned(points, expected, width, height) {
 }
 
 export function openLiveCamera({ sheet, onCapture, onFallback }) {
+  const profile = detectDeviceProfile();
   const video = el('video', { autoplay: true, playsinline: true, muted: true });
   video.muted = true;
   const frame = el('div', { class: 'camera-frame', 'aria-hidden': 'true' },
@@ -37,6 +39,7 @@ export function openLiveCamera({ sheet, onCapture, onFallback }) {
   let capturing = false;
   let previous = null;
   let stable = 0;
+  let interval = profile.cameraInterval;
   const stop = () => {
     closed = true;
     clearTimeout(timeout);
@@ -79,7 +82,7 @@ export function openLiveCamera({ sheet, onCapture, onFallback }) {
     if (!crop || capturing || closed) return;
     capturing = true;
     shutter.disabled = true;
-    draw(crop, 2000);
+    draw(crop, profile.cameraCapture);
     canvas.toBlob((blob) => {
       if (closed) return;
       if (!blob) {
@@ -100,11 +103,16 @@ export function openLiveCamera({ sheet, onCapture, onFallback }) {
     const crop = geometry();
     if (crop && video.readyState >= 2) {
       shutter.disabled = false;
-      draw(crop, 720);
+      draw(crop, profile.cameraDecodeHeight);
+      const started = performance.now();
       let points = [];
       try {
-        points = decodeSheet(ctx.getImageData(0, 0, canvas.width, canvas.height), sheet, { maxWidth: 720, fastOnly: true }).markers;
+        points = detectMarkers(ctx.getImageData(0, 0, canvas.width, canvas.height), sheet, { fastOnly: true });
       } catch { /* No reliable four-corner lock yet. */ }
+      const spent = performance.now() - started;
+      // Máy chậm thực tế: giãn nhịp quét để không chiếm hết CPU; máy đủ nhanh: về nhịp gốc.
+      if (spent > profile.slowMs) interval = Math.min(700, Math.round(interval * 1.25));
+      else if (spent < profile.slowMs / 3) interval = Math.max(profile.cameraInterval, Math.round(interval * 0.95));
       const aligned = markersAligned(points, sheet.markers, canvas.width, canvas.height);
       const still = aligned && previous?.every((p, i) => Math.hypot(points[i].x - p.x, points[i].y - p.y) <= canvas.width * 0.018);
       stable = aligned ? (still ? stable + 1 : 1) : 0;
@@ -114,14 +122,16 @@ export function openLiveCamera({ sheet, onCapture, onFallback }) {
       if (status.textContent !== message) status.textContent = message;
       if (stable >= 3) { capture(); return; }
     }
-    timeout = setTimeout(tick, 220);
+    timeout = setTimeout(tick, interval);
   }
 
   (async () => {
     try {
       if (!navigator.mediaDevices?.getUserMedia || !ctx) throw new Error('unsupported');
       stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
-        facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 },
+        facingMode: { ideal: 'environment' },
+        width: { ideal: profile.cameraStream.width },
+        height: { ideal: profile.cameraStream.height },
       } });
       if (closed) { stream.getTracks().forEach((track) => track.stop()); return; }
       video.srcObject = stream;

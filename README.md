@@ -103,13 +103,30 @@ Phần II cho phép `*` để bỏ qua một ý khi chấm. Phần III nhận c�
 
 Không OpenCV, không WASM, không CDN:
 
-1. Thu nhỏ ảnh về ≤1200 px, chuyển xám, ngưỡng **Otsu** (thử thêm 4 ngưỡng lệch nếu ảnh sáng/tối).
-2. Tìm **connected components**, lọc 4 ô đen lớn nhất ở 4 góc theo vị trí tương đối.
+1. Chọn cỡ ảnh theo **hồ sơ thiết bị** (mục 5.1): ảnh chụp được vẽ thẳng về ≤1000 px (máy yếu) hoặc ≤1200 px (máy trung bình/mạnh), chuyển xám một lượt cùng lúc thu nhỏ, ngưỡng **Otsu** (thử thêm 4 ngưỡng lệch nếu ảnh sáng/tối).
+2. Tìm 4 ô đen định vị ở 4 góc: quét mật độ ô vuông bằng ảnh tích luỹ (nhanh); ảnh khó mới quay lại **connected components** toàn ảnh.
 3. Giải **homography 4 điểm** từ toạ độ mm của phiếu in sang toạ độ pixel của ảnh.
 4. Với mỗi bong bóng: lấy mẫu vòng trong (r = 1,15 mm) và vòng nền (2,45–3,0 mm), tính độ tương phản.
 5. Ngưỡng tô thật ≥ 42, tô mờ ≥ 24; hai ô cùng vượt 90% ngưỡng và sát nhau → cảnh báo "tô 2 ô".
 
 Vì bản in và bộ đọc dùng **cùng một mô tả layout milimét** (`js/layout.js`), không có chuyện "bản in khác bản đọc".
+
+### 5.1 Tối ưu thích ứng theo thiết bị
+
+`js/device.js` đọc tín hiệu phần cứng trình duyệt cho phép (`navigator.deviceMemory`, `hardwareConcurrency`, UA Android/di động) để chọn hồ sơ; không đổi thuật toán chấm hay kết quả đọc.
+
+| Mức | Ảnh quét OMR | Xem trước | Khung camera | Chụp | Nhịp camera | QR (cạnh dài) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Máy yếu (RAM ≤ 3 GB / Android ít nhân) | 1000 px | 640 px | 600 px cao | 1600 px | 300 ms | 640 px, thử 1200 mỗi 4 khung |
+| Máy trung bình (RAM 4 GB / 8 nhân) | 1200 px | 760 px | 720 px cao | 2000 px | 240 ms | 800 px, thử 1400 |
+| Máy mạnh (RAM ≥ 8 GB, nhiều nhân) | 1200 px | 760 px | 800 px cao | 2000 px | 180 ms | 960 px, thử 1600 |
+
+- **Tự hạ tiếp khi máy chậm thực tế:** sau 2 ảnh OMR liên tiếp chậm hơn 450 ms, cỡ ảnh giảm ~12% mỗi lần, không bao giờ dưới **960 px** (≈4,6 px/mm, đã kiểm thử không đổi đáp án). Camera tự giãn nhịp tới 700 ms nếu một khung xử lý quá lâu.
+- **Khung ngắm camera** chỉ dò 4 ô định vị (`detectMarkers`), bỏ hẳn bước chấm điểm bong bóng mỗi khung.
+- **Thu nhỏ ảnh một lần:** `decodeFile` vẽ ảnh trực tiếp về cỡ hồ sơ rồi đưa vào OMR, bỏ lượt 1600 px trung gian trên đường quét.
+- **QR** quét ở độ phân giải nhẹ theo hồ sơ, định kỳ thử khung nét hơn để không trượt mã dày; quét ảnh thử lần lượt cỡ nhẹ rồi cỡ dự phòng.
+
+Đo trên máy phát triển (`node tests/bench.mjs`, `node tests/prof.mjs`; số dao động theo tải máy): phiếu 3 phần 840 px ~30–33 ms (trước 50,5 ms); 3360 px ~180–207 ms (trước 217,3 ms); 2310 px ~97–146 ms (trước 122,0 ms); khung camera 511×702 chỉ dò 4 góc ~6 ms. Kết quả chấm giữ nguyên qua 33 test và đối chiếu các cỡ ảnh quét.
 
 ## 6. Dữ liệu và quyền riêng tư
 
@@ -126,7 +143,7 @@ Giới hạn đã biết: không đồng bộ nhiều máy; không đọc chữ 
 git clone https://github.com/KimKenPkl/kim-grade.git
 cd kim-grade
 npm run serve          # http://127.0.0.1:5173
-npm test               # 30 test layout / chấm điểm / OMR / Excel / sao lưu / ZIP / nhập DSHS / QR
+npm test               # 33 test layout / chấm điểm / OMR / hồ sơ thiết bị / Excel / sao lưu / ZIP / nhập DSHS / QR
 ```
 
 Không cần `npm install` — không có dependency.
@@ -141,7 +158,8 @@ css/app.css           giao diện, responsive, không webfont CDN
 js/app.js             điều hướng hash, dựng khung
 js/layout.js          toạ độ mm của mốc và bong bóng (nguồn sự thật duy nhất)
 js/render-svg.js      in phiếu A4 từ layout
-js/omr.js             Otsu, connected components, homography, đọc bong bóng
+js/omr.js             Otsu, connected components, homography, đọc bong bóng, detectMarkers
+js/device.js          hồ sơ thiết bị + bộ điều tiết độ phân giải quét thích ứng
 js/grader.js          thang điểm 3 phần, đáp án đồng nghĩa, dung sai
 js/state.js           API IndexedDB + trạng thái ứng dụng
 js/store.js           wrapper IndexedDB
@@ -154,7 +172,9 @@ js/backup.js          xuất/khôi phục ZIP có SHA-256
 js/raster.js          dựng ảnh phiếu tổng hợp cho test OMR
 js/ui/*.js            từng màn hình (gồm live-camera.js)
 assets/               phiếu gốc Bộ GDĐT 2025 (PDF + ảnh xem trước)
-tests/run.mjs         30 test không cần trình duyệt
+tests/run.mjs         33 test không cần trình duyệt
+tests/bench.mjs       đo tốc độ OMR / detectMarkers trước-sau tối ưu
+tests/prof.mjs        phân rã thời gian từng công đoạn OMR
 tests/exam-flow.py    Playwright: tạo bài, nhập đáp án, quét ảnh
 tests/limited-flow.py Playwright: luồng chấm tập trung (Limited)
 tests/qr-flow.py      Playwright: tạo QR đáp án, quét ảnh QR, chấm bài từ QR
