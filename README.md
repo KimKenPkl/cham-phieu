@@ -2,7 +2,7 @@
 
 `copyright@kimkenpkl`
 
-**[Tải KIM Grade cho Android (.apk)](https://github.com/KimKenPkl/cham-phieu/releases/download/v1.1.0/kim-grade-1.1.apk)** — Android 8.0 trở lên. Có thể dùng web nếu không muốn cài. Tệp APK 1.1 hiện được lưu ở release của repo cũ `cham-phieu`; mã nguồn và bản web chính thức nằm ở repo `kim-grade` này.
+**[Tải KIM Grade cho Android (.apk)](https://github.com/KimKenPkl/kim-grade-app/releases/download/v1.1.0/kim-grade-1.1.apk)** — Android 8.0 trở lên. Có thể dùng web nếu không muốn cài. Tệp APK 1.1 hiện được lưu ở release của repo `kim-grade-app`; mã nguồn và bản web chính thức nằm ở repo `kim-grade` này.
 
 **[Mở KIM Grade](https://kimkenpkl.github.io/kim-grade/)** → **Kiểm tra** → **Tạo bài mới** (dấu +) → chọn loại phiếu và nhập Excel SmartTest / YoungMix (`.xlsx`) hoặc nhập đáp án bằng tay → lưu đáp án → **Chấm bài** → **Bảng điểm** để tải Excel/CSV hoặc xem tổng hợp.
 
