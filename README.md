@@ -126,7 +126,7 @@ Giới hạn đã biết: không đồng bộ nhiều máy; không đọc chữ 
 git clone https://github.com/KimKenPkl/kim-grade.git
 cd kim-grade
 npm run serve          # http://127.0.0.1:5173
-npm test               # 26 test layout / chấm điểm / OMR / Excel / sao lưu / ZIP / nhập DSHS
+npm test               # 30 test layout / chấm điểm / OMR / Excel / sao lưu / ZIP / nhập DSHS / QR
 ```
 
 Không cần `npm install` — không có dependency.
@@ -154,9 +154,12 @@ js/backup.js          xuất/khôi phục ZIP có SHA-256
 js/raster.js          dựng ảnh phiếu tổng hợp cho test OMR
 js/ui/*.js            từng màn hình (gồm live-camera.js)
 assets/               phiếu gốc Bộ GDĐT 2025 (PDF + ảnh xem trước)
-tests/run.mjs         26 test không cần trình duyệt
+tests/run.mjs         30 test không cần trình duyệt
 tests/exam-flow.py    Playwright: tạo bài, nhập đáp án, quét ảnh
 tests/limited-flow.py Playwright: luồng chấm tập trung (Limited)
+tests/qr-flow.py      Playwright: tạo QR đáp án, quét ảnh QR, chấm bài từ QR
+tests/three-code-flow.py Playwright: phiếu 3 phần mã đề 3 số (007)
+tests/p3-tick-flow.py Playwright: nút tích ✓ Phần III, khôi phục giá trị cũ, chấm bỏ trống vẫn có điểm
 scripts/serve.mjs     máy chủ tĩnh để chạy thử
 ```
 
